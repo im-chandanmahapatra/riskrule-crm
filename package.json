@@ -1,0 +1,21 @@
+{
+  "name": "land-sales-crm",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "dev": "node --watch --env-file-if-exists=.env server.mjs",
+    "demo": "node server.mjs --demo",
+    "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage",
+    "backup": "node scripts/backup.mjs",
+    "benchmark": "node scripts/benchmark.mjs"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}

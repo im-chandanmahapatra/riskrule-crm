@@ -1,0 +1,765 @@
+import {
+  randomUUID,
+  scryptSync,
+  randomBytes,
+  timingSafeEqual,
+  createHash,
+} from "node:crypto";
+import {
+  now,
+  today,
+  fail,
+  requireAccess,
+  str,
+  required,
+  date,
+  email,
+  price,
+  checkVersion,
+} from "./validation.mjs";
+import { operationsState, changeOperation } from "./operations.mjs";
+export { now, fail };
+function passwordHash(value) {
+  if (typeof value !== "string" || value.length < 12 || value.length > 256)
+    fail("Use a password between 12 and 256 characters.");
+  const salt = randomBytes(16).toString("hex");
+  return salt + ":" + scryptSync(value, salt, 64).toString("hex");
+}
+export function verifyPassword(value, hash) {
+  if (typeof value !== "string" || value.length > 256) return false;
+  const [salt, key] = hash.split(":");
+  return timingSafeEqual(scryptSync(value, salt, 64), Buffer.from(key, "hex"));
+}
+const publicUser = ({ hash, ...u }) => ({
+  ...u,
+  active: Boolean(u.active),
+  grants: JSON.parse(u.grants),
+});
+function allowedGrant(u, g) {
+  return u.role === "Owner" || u.grants.includes(g);
+}
+const canAssign = (u) =>
+  ["Owner", "Manager"].includes(u.role) ||
+  (u.role === "HR" && allowedGrant(u, "assign"));
+const canApprove = (u) =>
+  u.role === "Owner" || (u.role === "Manager" && allowedGrant(u, "approve"));
+function visible(u, l, staff) {
+  if (u.role === "Owner" || u.id === l.assigneeId) return true;
+  if (!l.assigneeId) return !l.private && canAssign(u);
+  return (
+    u.role === "Manager" &&
+    staff.some((s) => s.id === l.assigneeId && s.team === u.team)
+  );
+}
+async function ctx(q, id) {
+  const users = (
+    await q("SELECT id,name,email,role,team,grants,active FROM staff")
+  ).map(publicUser);
+  const me = users.find((u) => u.id === id && u.active);
+  if (!me) fail("Please sign in.", 401);
+  return { users, me };
+}
+async function log(q, me, action, subject, from = "", to = "") {
+  await q(
+    "INSERT INTO audit VALUES(?,?,?,?,?,?,?)",
+    randomUUID(),
+    action,
+    me.name,
+    from,
+    to,
+    subject,
+    now(),
+  );
+}
+async function recordAssignment(q, me, lead, previous, recipientId, recipient) {
+  await q(
+    "INSERT INTO assignments VALUES(?,?,?,?,?,?,?,?)",
+    randomUUID(),
+    lead.id,
+    me.id,
+    recipientId,
+    me.name,
+    previous,
+    recipient,
+    now(),
+  );
+  await log(q, me, "Assigned lead", lead.name, previous, recipient);
+}
+export async function insertLead(q, x) {
+  const name = required(x.name, "Name"),
+    phone = str(x.phone, 60),
+    mail = email(x.email);
+  if (!phone && !mail) fail("Add a phone number or email.");
+  const id = randomUUID();
+  await q(
+    "INSERT INTO leads(id,name,email,phone,source,source_id,private,assignee_id,plot_id,stage,next_action,due,interest,message,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    id,
+    name,
+    mail,
+    phone,
+    str(x.source) || "Walk-in",
+    x.sourceId || null,
+    x.private ? 1 : 0,
+    x.assigneeId || null,
+    x.plotId || null,
+    "New enquiry",
+    str(x.nextAction) || "First contact",
+    date(x.due) || today(),
+    str(x.interest),
+    str(x.message, 4000),
+    now(),
+  );
+  return id;
+}
+export async function bootstrap(q, x) {
+  if ((await q("SELECT id FROM staff LIMIT 1")).length)
+    fail("The workspace is already configured.", 409);
+  const id = randomUUID();
+  await q(
+    "INSERT INTO staff VALUES(?,?,?,?,?,?,?,?)",
+    id,
+    required(x.name, "Name"),
+    required(email(x.email), "Email"),
+    passwordHash(x.password),
+    "Owner",
+    "Sales",
+    "[]",
+    1,
+  );
+  if (x.demo === true) {
+    const names = [
+      "Aranya Ridge Terraces",
+      "Vatika Banyan Corner",
+      "Shila Laterite Crest",
+      "Taru Ochre Enclave",
+    ];
+    for (const [i, name] of names.entries()) {
+      const plotId = randomUUID();
+      await q(
+        "INSERT INTO plots(id,code,name,price) VALUES(?,?,?,?)",
+        plotId,
+        ["A-12", "B-08", "C-04", "A-17"][i],
+        name,
+        3600000 + i * 425000,
+      );
+      await insertLead(q, {
+        name: ["Aarav Mehta", "Naina Rao", "Kabir Das", "Mira Kapoor"][i],
+        email: "buyer" + i + "@example.test",
+        plotId,
+        source: ["Website", "Walk-in", "WhatsApp", "Owner"][i],
+        private: i === 3,
+      });
+    }
+  }
+  return id;
+}
+const MAX_DUE_NOTIFICATIONS = 25;
+export async function state(q, id) {
+  const { me, users } = await ctx(q, id);
+  const filters = ["assignee_id=?"],
+    args = [me.id];
+  if (canAssign(me)) filters.push("(assignee_id IS NULL AND private=0)");
+  if (me.role === "Manager") {
+    filters.push("assignee_id IN (SELECT id FROM staff WHERE team=?)");
+    args.push(me.team);
+  }
+  const scope = me.role === "Owner" ? "" : " WHERE " + filters.join(" OR ");
+  const params = me.role === "Owner" ? [] : args;
+  const leads = (
+    await q(
+      "SELECT * FROM leads" + scope + " ORDER BY created_at DESC",
+      ...params,
+    )
+  ).map((l) => ({ ...l, private: Boolean(l.private) }));
+  const linked = scope
+    ? " WHERE lead_id IN (SELECT id FROM leads" + scope + ")"
+    : "";
+  const activities = await q(
+    "SELECT * FROM activities" + linked + " ORDER BY at DESC",
+    ...params,
+  );
+  const assignments = await q(
+    "SELECT * FROM assignments" + linked + " ORDER BY at DESC",
+    ...params,
+  );
+  const reservations = await q(
+    "SELECT * FROM reservations" + linked + " ORDER BY created_at DESC",
+    ...params,
+  );
+  const plots = await q("SELECT * FROM plots ORDER BY code");
+  const sales = await q(
+    "SELECT * FROM sales" + linked + " ORDER BY sold_on DESC",
+    ...params,
+  );
+  const audit =
+    me.role === "Owner"
+      ? (await q("SELECT * FROM audit ORDER BY at DESC LIMIT 500")).map(
+          (a) => ({ ...a, from: a.previous, to: a.recipient }),
+        )
+      : [];
+  let hrTotals = null;
+  if (me.role === "HR") {
+    const [counts] = await q(
+      `SELECT count(DISTINCT leads.id) AS leads,
+   count(CASE WHEN activities.type='Follow-up' THEN 1 END) AS follow_ups,
+   count(CASE WHEN activities.type='Site visit' THEN 1 END) AS visits
+   FROM leads JOIN staff ON staff.id=leads.assignee_id LEFT JOIN activities ON activities.lead_id=leads.id WHERE staff.team=?`,
+      me.team,
+    );
+    hrTotals = Object.fromEntries(
+      Object.entries(counts).map(([key, value]) => [key, Number(value)]),
+    );
+  }
+  const todayKey = today();
+  const dueLeads = leads.filter(
+    (l) => l.due && l.due <= todayKey && !["Won", "Lost"].includes(l.stage),
+  );
+  // A busy workspace can have thousands of follow-ups due; show a few and summarise the rest.
+  const notifications = dueLeads
+    .slice(0, MAX_DUE_NOTIFICATIONS)
+    .map((l) => ({ message: l.name + " · " + l.nextAction + " · " + l.due }));
+  if (dueLeads.length > MAX_DUE_NOTIFICATIONS)
+    notifications.push({
+      message:
+        dueLeads.length -
+        MAX_DUE_NOTIFICATIONS +
+        " more follow-ups are due. Open Follow-ups to see them all.",
+    });
+  const latest = new Map();
+  for (const event of assignments)
+    if (!latest.has(event.leadId)) latest.set(event.leadId, event);
+  for (const lead of leads) {
+    const event = latest.get(lead.id);
+    if (
+      lead.assigneeId === me.id &&
+      event?.recipientId === me.id &&
+      Date.parse(event.at) >= Date.now() - 86400000
+    )
+      notifications.unshift({
+        message: event.actorName + " assigned " + lead.name + " to you.",
+      });
+  }
+  if (canApprove(me))
+    for (const r of reservations) {
+      if (
+        r.status === "Pending" ||
+        (r.status === "Approved" && r.reviewDate <= todayKey)
+      )
+        notifications.unshift({
+          message:
+            (r.status === "Pending"
+              ? "Reservation awaiting approval"
+              : "Reservation review due") +
+            " · " +
+            plots.find((p) => p.id === r.plotId)?.code,
+        });
+    }
+  const directory =
+    me.role === "Owner" || (me.role === "HR" && allowedGrant(me, "staff"))
+      ? users
+      : users
+          .filter((u) =>
+            canAssign(me) ? u.active : u.team === me.team || u.id === me.id,
+          )
+          .map(({ id, name, role, team, active }) => ({
+            id,
+            name,
+            role,
+            team,
+            active,
+          }));
+  const operations = await operationsState(q, me);
+  for (const task of operations.tasks) {
+    if (task.status !== "Done" && task.due <= todayKey)
+      notifications.push({
+        message: task.title + " · " + task.assigneeName + " · " + task.due,
+      });
+  }
+  return {
+    ...operations,
+    me,
+    users: directory,
+    leads,
+    plots,
+    sales,
+    reservations,
+    activities,
+    assignments,
+    audit,
+    notifications,
+    hrTotals,
+  };
+}
+const stages = [
+  "New enquiry",
+  "Contacted",
+  "Qualified",
+  "Visit scheduled",
+  "Offer",
+  "Lost",
+];
+export async function act(q, id, x) {
+  const { me, users } = await ctx(q, id);
+  const owner = me.role === "Owner";
+  const getPlot = async (key) => {
+    const [p] = await q("SELECT * FROM plots WHERE id=?", key || "");
+    if (!p) fail("Plot unavailable.", 404);
+    return p;
+  };
+  const getLead = async (key) => {
+    const [l] = await q("SELECT * FROM leads WHERE id=?", key || "");
+    if (!l || !visible(me, l, users)) fail("Lead unavailable.", 404);
+    return l;
+  };
+  const work = (l) =>
+    requireAccess(
+      owner ||
+        l.assigneeId === id ||
+        (me.role === "Manager" && Boolean(l.assigneeId)),
+    );
+  switch (x.action) {
+    case "createLead": {
+      if (x.private) requireAccess(owner);
+      if (x.plotId) await getPlot(x.plotId);
+      const leadId = await insertLead(q, {
+        ...x,
+        sourceId: null,
+        assigneeId: me.role === "Employee" ? id : null,
+      });
+      await log(q, me, "Created lead", str(x.name));
+      return { id: leadId };
+    }
+    case "editContact": {
+      const l = await getLead(x.leadId);
+      work(l);
+      checkVersion(l, x.version);
+      const name = required(x.name, "Client name"),
+        mail = email(x.email),
+        phone = str(x.phone, 60);
+      if (!mail && !phone) fail("Add a phone number or email.");
+      await q(
+        "UPDATE leads SET name=?,email=?,phone=?,interest=?,version=version+1 WHERE id=?",
+        name,
+        mail,
+        phone,
+        str(x.interest),
+        l.id,
+      );
+      await log(q, me, "Edited contact", name);
+      return {};
+    }
+    case "assign": {
+      const l = await getLead(x.leadId);
+      requireAccess(canAssign(me) && (!l.private || me.role !== "HR"));
+      checkVersion(l, x.version);
+      const target = users.find(
+        (u) => u.id === x.assigneeId && u.active && u.role === "Employee",
+      );
+      if (!target) fail("Select an active employee.");
+      await q(
+        "UPDATE leads SET assignee_id=?,version=version+1 WHERE id=?",
+        target.id,
+        l.id,
+      );
+      await recordAssignment(
+        q,
+        me,
+        l,
+        users.find((u) => u.id === l.assigneeId)?.name || "Unassigned",
+        target.id,
+        target.name,
+      );
+      return {};
+    }
+    case "activity": {
+      const l = await getLead(x.leadId);
+      work(l);
+      checkVersion(l, x.version);
+      if (
+        ![
+          "Call",
+          "Follow-up",
+          "WhatsApp",
+          "Email",
+          "Site visit",
+          "Meeting",
+          "Note",
+        ].includes(x.type)
+      )
+        fail("Choose a valid activity type.");
+      if (l.stage === "Won" || !stages.includes(x.stage || l.stage))
+        fail("Invalid deal stage.");
+      const plot = x.plotId || l.plotId;
+      if (plot) await getPlot(plot);
+      const held = (
+        await q(
+          "SELECT id FROM reservations WHERE lead_id=? AND status IN ('Pending','Approved')",
+          l.id,
+        )
+      ).length;
+      if (held && (plot !== l.plotId || x.stage === "Lost"))
+        fail("Resolve the open reservation first.", 409);
+      const stage = x.stage || l.stage;
+      if (["Offer", "Visit scheduled"].includes(stage) && !plot)
+        fail("Select a plot first.");
+      await q(
+        "INSERT INTO activities VALUES(?,?,?,?,?,?)",
+        randomUUID(),
+        l.id,
+        id,
+        required(x.type, "Activity type"),
+        str(x.note, 4000),
+        now(),
+      );
+      await q(
+        "UPDATE leads SET next_action=?,due=?,stage=?,plot_id=?,version=version+1 WHERE id=?",
+        str(x.nextAction) || l.nextAction,
+        date(x.due) || l.due,
+        stage,
+        plot,
+        l.id,
+      );
+      return {};
+    }
+    case "reserve": {
+      const l = await getLead(x.leadId);
+      work(l);
+      const p = await getPlot(x.plotId);
+      if (
+        ["Won", "Lost"].includes(l.stage) ||
+        p.status !== "Available" ||
+        (
+          await q(
+            "SELECT id FROM reservations WHERE (plot_id=? OR lead_id=?) AND status IN ('Pending','Approved')",
+            p.id,
+            l.id,
+          )
+        ).length
+      )
+        fail(
+          "This plot or deal already has an open request or is closed.",
+          409,
+        );
+      const rid = randomUUID();
+      await q(
+        "INSERT INTO reservations(id,lead_id,plot_id,requester,status,created_at) VALUES(?,?,?,?,?,?)",
+        rid,
+        l.id,
+        p.id,
+        id,
+        "Pending",
+        now(),
+      );
+      await q(
+        "UPDATE leads SET plot_id=?,stage='Offer',version=version+1 WHERE id=?",
+        p.id,
+        l.id,
+      );
+      await log(q, me, "Requested reservation", p.code);
+      return { id: rid };
+    }
+    case "reservation": {
+      const [r] = await q("SELECT * FROM reservations WHERE id=?", x.id || "");
+      if (!r) fail("Request unavailable.", 404);
+      const l = await getLead(r.leadId),
+        p = await getPlot(r.plotId);
+      const trans = {
+        approve: ["Pending", "Approved"],
+        decline: ["Pending", "Declined"],
+        withdraw: ["Pending", "Withdrawn"],
+        extend: ["Approved", "Approved"],
+        release: ["Approved", "Released"],
+        sell: ["Approved", "Sold"],
+      };
+      if (!Object.hasOwn(trans, x.decision)) fail("Unknown decision.");
+      const [before, after] = trans[x.decision];
+      requireAccess(
+        x.decision === "withdraw"
+          ? owner || l.assigneeId === id || r.requester === id
+          : canApprove(me),
+      );
+      if (r.status !== before) fail("The request has changed.", 409);
+      if (
+        x.previousReviewDate !== undefined &&
+        x.previousReviewDate !== r.reviewDate
+      )
+        fail(
+          "The reservation review date changed. Refresh before continuing.",
+          409,
+        );
+      const review = ["approve", "extend"].includes(x.decision)
+        ? date(required(x.reviewDate, "Review date"))
+        : r.reviewDate;
+      if (["approve", "extend"].includes(x.decision) && review < today())
+        fail("Choose today or a future review date.");
+      await q(
+        "UPDATE reservations SET status=?,review_date=?,approver=? WHERE id=?",
+        after,
+        review,
+        id,
+        r.id,
+      );
+      if (["approve", "release", "sell"].includes(x.decision))
+        await q(
+          "UPDATE plots SET status=?,version=version+1 WHERE id=?",
+          { approve: "Reserved", release: "Available", sell: "Sold" }[
+            x.decision
+          ],
+          p.id,
+        );
+      if (
+        ["decline", "withdraw", "release"].includes(x.decision) &&
+        l.stage === "Offer"
+      )
+        await q(
+          "UPDATE leads SET stage='Qualified',version=version+1 WHERE id=?",
+          l.id,
+        );
+      if (x.decision === "sell") {
+        const soldOn = date(x.soldOn) || today();
+        if (soldOn > today()) fail("Enter today or an earlier sale date.");
+        const amount = price(x.amount ?? p.price);
+        await q(
+          "INSERT INTO sales VALUES(?,?,?,?,?,?)",
+          r.id,
+          l.id,
+          l.assigneeId || id,
+          id,
+          amount,
+          soldOn,
+        );
+        await q(
+          "UPDATE leads SET stage='Won',next_action='',due='',version=version+1 WHERE id=?",
+          l.id,
+        );
+      }
+      await log(q, me, "Reservation " + x.decision, p.code, before, after);
+      return {};
+    }
+    case "savePlot": {
+      requireAccess(owner);
+      const code = required(x.code, "Plot code"),
+        name = required(x.name, "Plot name"),
+        amount = price(x.price),
+        pid = x.id || randomUUID();
+      if (x.id) {
+        const p = await getPlot(pid);
+        checkVersion(p, x.version);
+        const mapping = str(x.externalId ?? p.externalId) || null;
+        if (mapping !== p.externalId)
+          await q(
+            "UPDATE plots SET published_status=NULL,published_price=NULL,published_version=NULL,delivered_version=NULL WHERE id=?",
+            pid,
+          );
+        await q(
+          "UPDATE plots SET name=?,code=?,price=?,external_id=?,version=version+1 WHERE id=?",
+          name,
+          code,
+          amount,
+          mapping,
+          pid,
+        );
+      } else
+        await q(
+          "INSERT INTO plots(id,name,code,price,external_id) VALUES(?,?,?,?,?)",
+          pid,
+          name,
+          code,
+          amount,
+          str(x.externalId) || null,
+        );
+      await log(q, me, "Saved plot", code);
+      return { id: pid };
+    }
+    case "publish": {
+      requireAccess(allowedGrant(me, "publish"));
+      const p = await getPlot(x.plotId);
+      checkVersion(p, x.version);
+      await q(
+        "UPDATE plots SET published_status=status,published_price=price,published_version=version WHERE id=?",
+        p.id,
+      );
+      await log(q, me, "Approved publication", p.code);
+      return {};
+    }
+    case "staff": {
+      requireAccess(owner || (me.role === "HR" && allowedGrant(me, "staff")));
+      const old = users.find((u) => u.id === x.id);
+      if (x.id && !old) fail("Account unavailable.", 404);
+      requireAccess(
+        old?.role !== "Owner" &&
+          (owner ||
+            ((!old || old.role === "Employee") && x.role === "Employee")),
+      );
+      if (!["Employee", "HR", "Manager"].includes(x.role))
+        fail("Invalid role.");
+      const grants = owner ? x.grants || [] : old?.grants || [];
+      const roleGrants = {
+        Employee: ["publish"],
+        HR: ["assign", "staff", "publish"],
+        Manager: ["approve", "publish"],
+      };
+      if (
+        !Array.isArray(grants) ||
+        grants.some((g) => !roleGrants[x.role].includes(g))
+      )
+        fail("Invalid grant for this role.");
+      const name = required(x.name, "Name"),
+        mail = required(email(x.email), "Email"),
+        team = required(x.team, "Team"),
+        uid = old?.id || randomUUID();
+      if (!owner && old?.grants.length)
+        fail("The Owner manages delegated accounts.", 403);
+      if (old) {
+        await q(
+          "UPDATE staff SET name=?,email=?,team=?,role=?,grants=?,active=? WHERE id=?",
+          name,
+          mail,
+          team,
+          x.role,
+          JSON.stringify(grants),
+          x.active === false ? 0 : 1,
+          uid,
+        );
+        if (x.password)
+          await q(
+            "UPDATE staff SET hash=? WHERE id=?",
+            passwordHash(x.password),
+            uid,
+          );
+        if (x.active === false || x.password)
+          await q("DELETE FROM sessions WHERE user_id=?", uid);
+        if (x.active === false || x.role !== "Employee") {
+          for (const l of await q(
+            "SELECT * FROM leads WHERE assignee_id=?",
+            uid,
+          )) {
+            await q(
+              "UPDATE leads SET assignee_id=NULL,version=version+1 WHERE id=?",
+              l.id,
+            );
+            await recordAssignment(
+              q,
+              me,
+              l,
+              old.name,
+              null,
+              l.private ? "Owner" : "Shared queue",
+            );
+          }
+        }
+      } else
+        await q(
+          "INSERT INTO staff VALUES(?,?,?,?,?,?,?,?)",
+          uid,
+          name,
+          mail,
+          passwordHash(x.password),
+          x.role,
+          team,
+          JSON.stringify(grants),
+          1,
+        );
+      await log(q, me, old ? "Updated staff" : "Created staff", name);
+      return { id: uid };
+    }
+    case "changePassword": {
+      const [account] = await q("SELECT hash FROM staff WHERE id=?", id);
+      if (!verifyPassword(x.current, account.hash))
+        fail("Your current password is incorrect.");
+      if (x.current === x.password)
+        fail("Choose a new password that differs from the current one.");
+      await q(
+        "UPDATE staff SET hash=? WHERE id=?",
+        passwordHash(x.password),
+        id,
+      );
+      await q("DELETE FROM sessions WHERE user_id=?", id);
+      await log(q, me, "Changed password", me.name);
+      return {};
+    }
+    case "import": {
+      requireAccess(owner);
+      if (
+        !["plots", "leads"].includes(x.kind) ||
+        !Array.isArray(x.rows) ||
+        !x.rows.length ||
+        x.rows.length > 1000
+      )
+        fail("Import 1 to 1000 rows.");
+      const seen = new Set();
+      let added = 0,
+        skipped = 0;
+      for (const row of x.rows) {
+        const name = required(row.name, "Name");
+        if (x.kind === "plots") {
+          const code = required(row.code, "Code"),
+            amount = price(row.price);
+          if (
+            seen.has(code) ||
+            (await q("SELECT id FROM plots WHERE code=?", code)).length
+          ) {
+            skipped++;
+            continue;
+          }
+          seen.add(code);
+          if (!x.preview)
+            await q(
+              "INSERT INTO plots(id,code,name,price,external_id) VALUES(?,?,?,?,?)",
+              randomUUID(),
+              code,
+              name,
+              amount,
+              str(row.externalId) || null,
+            );
+        } else {
+          const mail = email(row.email),
+            phone = str(row.phone);
+          if (!phone && !mail) fail("Missing contact details for " + name);
+          let plotId = str(row.plotId);
+          const plotCode = str(row.plotCode || row.plot);
+          if (!plotId && plotCode) {
+            const [match] = await q(
+              "SELECT id FROM plots WHERE code=?",
+              plotCode,
+            );
+            if (!match) fail("Unknown plot code " + plotCode + " for " + name);
+            plotId = match.id;
+          }
+          const key =
+            "import:" +
+            (str(row.sourceId) ||
+              createHash("sha256")
+                .update(JSON.stringify([name, mail, phone, plotId]))
+                .digest("hex"));
+          if (
+            seen.has(key) ||
+            (await q("SELECT id FROM leads WHERE source_id=?", key)).length
+          ) {
+            skipped++;
+            continue;
+          }
+          seen.add(key);
+          if (plotId) await getPlot(plotId);
+          date(row.due);
+          if (!x.preview)
+            await insertLead(q, {
+              ...row,
+              plotId: plotId || null,
+              private: false,
+              assigneeId: null,
+              name,
+              sourceId: key,
+              source: row.source || "Spreadsheet",
+            });
+        }
+        added++;
+      }
+      if (!x.preview)
+        await log(q, me, "Imported " + x.kind, String(added) + " records");
+      return { added, skipped };
+    }
+    default:
+      return changeOperation(q, me, users, x, log);
+  }
+}
