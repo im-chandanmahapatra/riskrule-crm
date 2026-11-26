@@ -2,22 +2,40 @@ import { makeServer } from "../server.mjs";
 import { createLogger } from "../lib/logger.mjs";
 
 let appPromise;
+let runtimeEnv;
+
+function allowedVercelHosts() {
+  return new Set(
+    [
+      process.env.VERCEL_URL,
+      process.env.VERCEL_BRANCH_URL,
+      process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    ].filter(Boolean),
+  );
+}
 
 function getApp(req) {
   if (!appPromise) {
-    const host = req.headers.host || process.env.VERCEL_URL;
-    const env = {
+    const host =
+      process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+      process.env.VERCEL_URL ||
+      req.headers.host;
+    runtimeEnv = {
       ...process.env,
       CRM_TRUST_PROXY: process.env.CRM_TRUST_PROXY || "1",
       CRM_PUBLIC_ORIGIN:
         process.env.CRM_PUBLIC_ORIGIN || (host ? `https://${host}` : undefined),
     };
-    const location = env.DATABASE_URL || env.CRM_DATABASE_FILE || "/tmp/crm.sqlite";
-    const logger = createLogger({ level: env.CRM_LOG_LEVEL || "info" });
-    appPromise = makeServer({ location, env, logger }).catch((err) => {
+    const location =
+      runtimeEnv.DATABASE_URL || runtimeEnv.CRM_DATABASE_FILE || "/tmp/crm.sqlite";
+    const logger = createLogger({ level: runtimeEnv.CRM_LOG_LEVEL || "info" });
+    appPromise = makeServer({ location, env: runtimeEnv, logger }).catch((err) => {
       appPromise = undefined;
       throw err;
     });
+  }
+  if (!process.env.CRM_PUBLIC_ORIGIN && req.headers.host && allowedVercelHosts().has(req.headers.host)) {
+    runtimeEnv.CRM_PUBLIC_ORIGIN = `https://${req.headers.host}`;
   }
   return appPromise;
 }
