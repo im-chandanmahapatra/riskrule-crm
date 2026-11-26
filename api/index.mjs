@@ -34,7 +34,11 @@ function getApp(req) {
       throw err;
     });
   }
-  if (!process.env.CRM_PUBLIC_ORIGIN && req.headers.host && allowedVercelHosts().has(req.headers.host)) {
+  if (
+    !process.env.CRM_PUBLIC_ORIGIN &&
+    req.headers.host &&
+    (allowedVercelHosts().has(req.headers.host) || req.headers.host.endsWith(".vercel.app"))
+  ) {
     runtimeEnv.CRM_PUBLIC_ORIGIN = `https://${req.headers.host}`;
   }
   return appPromise;
