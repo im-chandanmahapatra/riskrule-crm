@@ -5,4 +5,6 @@ export const hooks = {
   render: () => {},
   sessionExpired: () => {},
   signedOut: () => {},
+  /* +1 when a foreground request starts, -1 when it ends; drives the progress bar. */
+  loading: () => {},
 };

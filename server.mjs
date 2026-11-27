@@ -29,11 +29,16 @@ const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 );
 const digest = (v) => createHash("sha256").update(v).digest("hex");
-/* Verified against when an email is unknown, so response time does not reveal which accounts exist. */
-const decoyHash = (() => {
-  const salt = randomBytes(16).toString("hex");
-  return salt + ":" + scryptSync(randomBytes(16), salt, 64).toString("hex");
-})();
+/* Verified against when an email is unknown, so response time does not reveal which accounts exist.
+   Built on first use rather than at import, which keeps serverless cold starts short. */
+let decoy = "";
+const decoyHash = () => {
+  if (!decoy) {
+    const salt = randomBytes(16).toString("hex");
+    decoy = salt + ":" + scryptSync(randomBytes(16), salt, 64).toString("hex");
+  }
+  return decoy;
+};
 const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
 const SESSION_SECONDS = 12 * 3600;
 
@@ -52,8 +57,12 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
   const byAddress = createRateLimiter({ limit: 20, windowMs: 10 * 60 * 1000 });
   const byAccount = createRateLimiter({ limit: 8, windowMs: 10 * 60 * 1000 });
   let syncError = "";
+  /* Several processes share one database on serverless hosts (Vercel) or when CRM_MULTI_INSTANCE=1.
+     A process-local counter cannot see changes made by the others, so there the snapshot tag is a
+     hash of the snapshot itself: still a cheap 304 for the browser, and always correct. */
+  const multiInstance = env.VERCEL === "1" || env.CRM_MULTI_INSTANCE === "1";
   /* Bumped after every committed change. It lets GET /api/state answer "unchanged" without building
-     the snapshot. One server process owns the database, so a process-local counter is sufficient. */
+     the snapshot when one server process owns the database. */
   let revision = 0;
   const bump = () => {
     revision++;
@@ -191,17 +200,31 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
           ),
         });
       if (req.method === "GET" && path === "/api/state") {
-        const user = await db.tx(identify, { readOnly: true });
-        // Time-based parts of the snapshot (due today, 24-hour assignment notices) are covered by the date and hour.
-        const tag = `"${revision}.${today()}.${Math.floor(Date.now() / 3600000)}.${syncError ? 1 : 0}.${user.id}"`;
-        if (req.headers["if-none-match"] === tag) {
-          res.writeHead(304, { ETag: tag, "Cache-Control": "no-store" });
+        // Identify and build the snapshot in one transaction: one connection checkout, fewer round trips.
+        const snapshot = await db.tx(
+          async (q) => {
+            const user = await identify(q);
+            // Time-based parts of the snapshot (due today, 24-hour assignment notices) are covered by the date and hour.
+            const tag = multiInstance
+              ? true
+              : `"${revision}.${today()}.${Math.floor(Date.now() / 3600000)}.${syncError ? 1 : 0}.${user.id}"`;
+            if (tag !== true && req.headers["if-none-match"] === tag) return { tag };
+            return { tag, result: await state(q, user.id) };
+          },
+          { readOnly: true },
+        );
+        if (!snapshot.result) {
+          res.writeHead(304, { ETag: snapshot.tag, "Cache-Control": "no-store" });
           return res.end();
         }
-        const result = await db.tx((q) => state(q, user.id), { readOnly: true });
+        const { result } = snapshot;
         if (syncError && result.me.role === "Owner")
           result.notifications.unshift({ message: syncError });
-        return send(200, { ...result, portalEnabled: Boolean(portal) }, { etag: tag });
+        res.setHeader(
+          "Server-Timing",
+          "app;dur=" + Math.round(Number(process.hrtime.bigint() - began) / 1e5) / 10,
+        );
+        return send(200, { ...result, portalEnabled: Boolean(portal) }, { etag: snapshot.tag });
       }
       if (req.method !== "POST") fail("Method unavailable.", 405);
       const origin = env.CRM_PUBLIC_ORIGIN || "http://" + host;
@@ -234,7 +257,7 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
             return signIn(q, ownerId);
           }
           const [user] = await q("SELECT * FROM staff WHERE email=? AND active=1", account);
-          const valid = verifyPassword(input.password, user?.hash ?? decoyHash);
+          const valid = verifyPassword(input.password, user?.hash ?? decoyHash());
           if (!user || !valid) fail("Incorrect email or password.", 401);
           return signIn(q, user.id);
         });

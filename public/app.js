@@ -17,6 +17,7 @@ import {
 } from "./core/state.mjs";
 import { api, forgetState, command } from "./core/api.mjs";
 import { hooks } from "./core/hooks.mjs";
+import { takeBootState, bootFinished } from "./core/boot.mjs";
 import { toast, showDialog, clearSubmit, submitHandler, download } from "./core/dialog.mjs";
 import {
   person,
@@ -30,7 +31,7 @@ import {
 import { safe as h, permissions, dayKey, filterLeads } from "./lib/ui-model.mjs";
 import { navGroups, pageIntro, navIcon, PAGE_ROWS } from "./lib/constants.mjs";
 import { icon } from "./lib/icons.mjs";
-import { btn, empty, inputField, checkField } from "./lib/html.mjs";
+import { btn, empty, inputField, checkField, skeletonShell } from "./lib/html.mjs";
 import { initials } from "./lib/format.mjs";
 import { views } from "./views/registry.mjs";
 import { dialogActions } from "./dialogs/registry.mjs";
@@ -42,11 +43,36 @@ const compact = () => window.matchMedia("(max-width: 1199px)").matches;
 const clientPages = ["Clients", "Lead Queue"];
 
 /* ---------- Data loading ---------- */
-async function refresh() {
-  const next = await api("state");
+/* early: a response promise started by core/boot.mjs before the app code finished loading. */
+async function refresh(early = null) {
+  const next = await api("state", undefined, { early });
   set({ data: next, permission: permissions(next.me) });
   render();
 }
+/* Workspace-shaped placeholder while the first snapshot loads (after sign-in or a retry). */
+function showSkeleton() {
+  root.setAttribute("aria-busy", "true");
+  root.innerHTML = skeletonShell();
+}
+
+/* Progress bar for requests the person is waiting on. It appears only if a request takes longer
+   than a moment, so fast responses never flicker, and a note appears if it is unusually slow. */
+let inflight = 0;
+let showTimer = null;
+let slowTimer = null;
+hooks.loading = (delta) => {
+  inflight = Math.max(0, inflight + delta);
+  const page = document.documentElement;
+  if (inflight > 0 && !showTimer) {
+    showTimer = setTimeout(() => page.classList.add("is-loading"), 150);
+    slowTimer = setTimeout(() => page.classList.add("is-slow"), 5000);
+  } else if (inflight === 0) {
+    clearTimeout(showTimer);
+    clearTimeout(slowTimer);
+    showTimer = slowTimer = null;
+    page.classList.remove("is-loading", "is-slow");
+  }
+};
 hooks.refresh = refresh;
 hooks.render = () => render();
 
@@ -84,6 +110,14 @@ async function checkForUpdates() {
 }
 window.setInterval(checkForUpdates, 30000);
 document.addEventListener("visibilitychange", checkForUpdates);
+window.addEventListener("offline", () =>
+  toast("You are offline. Changes can't be saved until you reconnect.", "error"),
+);
+window.addEventListener("online", () => {
+  toast("You are back online.", "info");
+  if (data) checkForUpdates();
+  else if (root.querySelector('[data-op="retry"]')) appActions.retry();
+});
 
 /* ---------- Routing ---------- */
 function decodePage() {
@@ -160,6 +194,7 @@ function render() {
     year: "numeric",
   }).format(new Date());
   const count = data.notifications.length;
+  bootFinished();
   root.setAttribute("aria-busy", "false");
   document.title = title + " · CRM";
   root.innerHTML = `<a class="skip-link" href="#main" data-op="skip">Skip to content</a><div class="shell"><aside class="sidebar" id="nav"><div class="brand"><img src="/logo.png" alt=""><div>Real estate CRM<small>Sales · Rentals</small></div></div><nav class="nav" aria-label="Workspace">${navigation}</nav><div class="profile"><span class="avatar">${h(initials(user.name))}</span><div><strong>${h(user.name)}</strong><small>${h(user.role)} · ${h(user.team)}</small></div><div class="profile-tools"><button class="icon-btn" type="button" data-op="account" aria-label="Account settings" title="Account settings">${icon("key")}</button><button class="icon-btn" type="button" data-op="logout" aria-label="Sign out" title="Sign out">${icon("logout")}</button></div></div></aside><button class="scrim" data-op="menu" aria-label="Close navigation" tabindex="-1"></button><div class="workspace"><header class="topbar"><button class="mobile-menu icon-btn" data-op="menu" aria-controls="nav" aria-expanded="false" aria-label="Open navigation">${icon("menu")}</button><div class="breadcrumb"><span>${group}</span><span aria-hidden="true">/</span><strong>${h(page)}</strong></div><form class="global-search search-box" id="global-search" role="search">${icon("search")}<input type="search" name="q" placeholder="Find a client" aria-label="Find a client"></form><div class="top-tools"><time>${icon("calendar")}${h(today)}</time><button class="icon-btn" type="button" data-op="shortcuts" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">${icon("help")}</button><button class="icon-btn alert-button" data-op="alerts" aria-label="Notifications (${count})" title="Notifications">${icon("bell")}${count ? "<i>" + (count > 99 ? "99+" : count) + "</i>" : ""}</button></div></header><main class="content" id="main" tabindex="-1" data-page="${h(page)}"><div class="page-head"><div><h1>${h(title)}</h1><p>${h(pageIntro[page] || "")}</p></div><div class="actions">${pageActions(page)}</div></div><div id="view">${(page === "Clients" ? metrics() : "") + views[page]()}</div></main></div></div>`;
@@ -186,6 +221,7 @@ function drawLeads(focus) {
 function signInScreen(isSetup) {
   forgetState();
   set({ data: null, permission: null, selected: "", setup: isSetup });
+  bootFinished();
   root.setAttribute("aria-busy", "false");
   document.title = isSetup ? "Set up workspace · CRM" : "Sign in · CRM";
   const title = isSetup ? "Set up your workspace" : "Welcome back";
@@ -219,23 +255,20 @@ function signInScreen(isSetup) {
     "</button></form></main>";
   root.querySelector("input")?.focus();
 }
+/* Signed-in people (the usual case) need one request: the snapshot that boot.mjs already started.
+   Only when that is refused do we ask whether the workspace still needs its first Owner. */
 async function start() {
   try {
-    const info = await api("setup");
-    if (info.required) {
-      signInScreen(true);
-      return;
-    }
     try {
-      await refresh();
+      await refresh(takeBootState());
+      return;
     } catch (error) {
-      if (error.status === 401) {
-        signInScreen(false);
-        return;
-      }
-      throw error;
+      if (error.status !== 401) throw error;
     }
+    const info = await api("setup");
+    signInScreen(info.required);
   } catch (error) {
+    bootFinished();
     root.setAttribute("aria-busy", "false");
     root.innerHTML =
       '<main class="login"><div class="panel">' +
@@ -263,7 +296,10 @@ const appActions = {
   skip: () => document.getElementById("main")?.focus(),
   menu: () => setMenu(!root.querySelector(".shell").classList.contains("menu-open")),
   close: () => dialog.close(),
-  retry: () => start(),
+  retry: () => {
+    showSkeleton();
+    return start();
+  },
   alerts: () => showDialog("Notifications", notifications()),
   shortcuts: () =>
     showDialog(
@@ -468,7 +504,13 @@ document.addEventListener("submit", async (event) => {
   try {
     if (form.id === "auth") {
       await api(setup ? "setup" : "login", setup ? { ...fields, demo: fields.demo === "on" } : fields);
-      await refresh();
+      showSkeleton();
+      try {
+        await refresh();
+      } catch (error) {
+        signInScreen(false);
+        toast(error.message, "error");
+      }
     } else if (submitHandler()) {
       await submitHandler()(fields, form);
     }

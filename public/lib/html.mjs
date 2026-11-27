@@ -121,3 +121,22 @@ export function checkField(label, name, checked, toggle = false) {
   );
 }
 
+
+/* Placeholder shaped like the workspace (navigation, header, metric cards, a list), shown while
+   the workspace loads. index.html carries the same markup so it paints before any script runs;
+   test/architecture.test.mjs keeps the two identical. */
+export function skeletonShell() {
+  const bar = (cls = "") => `<span class="skeleton${cls ? " " + cls : ""}"></span>`;
+  const nav = Array.from({ length: 7 }, () => bar("sk-nav-item")).join("");
+  const metric = `<div class="panel sk-metric">${bar("short")}${bar("sk-number")}</div>`;
+  const line = `<div class="skeleton-row">${bar("dot")}<div>${bar()}${bar("short")}</div></div>`;
+  return (
+    `<div class="shell skeleton-shell" aria-hidden="true">` +
+    `<aside class="sidebar"><div class="brand">${bar("sk-logo")}${bar("sk-brand")}</div><div class="sk-nav">${nav}</div></aside>` +
+    `<div class="workspace"><header class="topbar">${bar("sk-crumb")}${bar("sk-search")}</header>` +
+    `<div class="content"><div class="sk-head">${bar("title")}${bar("short")}</div>` +
+    `<div class="metrics">${metric.repeat(4)}</div>` +
+    `<div class="panel sk-list">${line.repeat(6)}</div></div></div></div>` +
+    `<p class="boot-note" role="status"><span class="spinner"></span>Slow connection. Still loading your workspace…</p>`
+  );
+}

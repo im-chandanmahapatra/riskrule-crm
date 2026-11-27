@@ -100,3 +100,30 @@ test("every source file parses, including the browser entry point no test import
     assert.equal(result.status, 0, relative(".", file) + "\n" + result.stderr);
   }
 });
+
+test("index.html preloads every module the app needs, so they download in parallel", () => {
+  const html = readFileSync(join(publicRoot, "index.html"), "utf8");
+  const listed = new Set(
+    [...html.matchAll(/<link rel="modulepreload" href="([^"]+)"/g)].map((m) => m[1]),
+  );
+  const graph = new Set();
+  const visit = (file) => {
+    if (graph.has(file)) return;
+    graph.add(file);
+    importsOf(file).forEach(visit);
+  };
+  visit(join(publicRoot, "app.js"));
+  visit(join(publicRoot, "core", "boot.mjs"));
+  for (const file of graph) {
+    const url = "/" + relative(publicRoot, file).split(sep).join("/");
+    assert.ok(listed.has(url), `index.html is missing <link rel="modulepreload" href="${url}">`);
+  }
+  for (const url of listed)
+    assert.ok(existsSync(join(publicRoot, url)), "index.html preloads missing " + url);
+});
+
+test("the loading skeleton in index.html matches the one the app shows after sign-in", async () => {
+  const { skeletonShell } = await import("../public/lib/html.mjs");
+  const html = readFileSync(join(publicRoot, "index.html"), "utf8");
+  assert.ok(html.includes(skeletonShell()), "regenerate the #app skeleton in index.html from skeletonShell()");
+});

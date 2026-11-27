@@ -117,7 +117,11 @@ What keeps this fast: indexed queries, memoised column-name conversion, one cach
 
 **Scaling path.** When a workspace outgrows that, move lists to the server: add `GET /api/leads?search=&stage=&sort=&page=` backed by the indexes in `migrations/002`, return aggregate counts for the overview and reports, and load activities per client on demand. The view and dialog structure above means only `state()` consumers (`views/`) and `core/state.mjs` change.
 
-**One process per database.** The revision counter that powers 304 responses lives in the server process. Run one server per workspace. For multiple instances, replace the counter with a value read from the database.
+**One process per database.** The revision counter that powers 304 responses lives in the server process. On Vercel (`VERCEL=1`) or with `CRM_MULTI_INSTANCE=1`, several processes share the database, so the snapshot tag becomes a hash of the snapshot instead: polls still get a 304 when nothing changed, and never miss a change made through another instance.
+
+**Loading path (browser).** `index.html` paints a workspace-shaped skeleton with no script, lists every module as `modulepreload` so they download in parallel, and loads `core/boot.mjs` first, which starts `GET /api/state` while the rest of the code downloads. A signed-in visit costs one API request. Requests the person waits on show a thin progress bar after 150 ms and a "slow connection" note after 5 s; reads time out after 25 s with a clear message. `test/architecture.test.mjs` fails if a module is missing from the preload list or the skeleton in `index.html` drifts from `skeletonShell()`.
+
+**Vercel.** `vercel.json` pins the function to `bom1` (Mumbai) next to the Supabase database in `ap-south-1`; every query is a network round trip, so the function and database must share a region. Change both together. Static files get the same security headers as the API. Each PostgreSQL transaction opens with one round trip (`BEGIN`, lock and `search_path` together) and `/api/state` identifies the user and builds the snapshot in one transaction.
 
 ## Testing
 

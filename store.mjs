@@ -46,20 +46,29 @@ const camel = (row) => {
 export async function openStore(location) {
   if (/^postgres(?:ql)?:\/\//.test(location)) {
     const { Pool } = await import("pg");
-    const pool = new Pool({ connectionString: location, max: 8 });
+    /* Serverless instances each hold their own pool, so keep them small and let idle
+       connections go before the platform freezes the instance. */
+    const serverless = Boolean(process.env.VERCEL);
+    const pool = new Pool({
+      connectionString: location,
+      max: serverless ? 3 : 8,
+      idleTimeoutMillis: serverless ? 5000 : 10000,
+      connectionTimeoutMillis: 10000,
+      keepAlive: true,
+    });
     const db = {
       kind: "postgres",
       async tx(operation, { readOnly = false } = {}) {
         const client = await pool.connect();
         try {
+          /* One round trip opens the transaction, takes the write lock and sets the schema.
+             Each round trip costs real latency when the database is in another data centre. */
           await client.query(
-            readOnly
+            (readOnly
               ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-              : "BEGIN",
+              : "BEGIN; SELECT pg_advisory_xact_lock(794615240)") +
+              "; SET LOCAL search_path TO land_crm, pg_catalog",
           );
-          if (!readOnly)
-            await client.query("SELECT pg_advisory_xact_lock(794615240)");
-          await client.query("SET LOCAL search_path TO land_crm, pg_catalog");
           const query = async (sql, ...args) => {
             let n = 0;
             return (

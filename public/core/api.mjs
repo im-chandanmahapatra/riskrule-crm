@@ -1,43 +1,76 @@
-
 /* Thin fetch wrapper. Errors carry the HTTP status so callers can react to 401/409. */
+import { hooks } from "./hooks.mjs";
+
 let stateTag = "";
 /* Forget the cached snapshot tag, e.g. after signing in or out. */
 export const forgetState = () => {
   stateTag = "";
 };
 
-/* `conditional` sends If-None-Match so an unchanged /api/state costs a tiny 304
-   (resolved as null) instead of a full download. */
-export async function api(path, body, { conditional = false } = {}) {
-  const response = await fetch(
-    "/api/" + path,
-    body === undefined
-      ? {
-          cache: "no-store",
-          headers: conditional && stateTag ? { "If-None-Match": stateTag } : {},
-        }
-      : {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
+/* Reads give up after this long so a stalled connection ends in a clear message
+   instead of a page that never finishes. Writes are never cut short, because a
+   write that reached the server must not look as if it failed. */
+const READ_TIMEOUT_MS = 25000;
+
+const offline = () => {
+  const e = new Error(
+    navigator.onLine === false
+      ? "You are offline. Reconnect and try again."
+      : "The server is taking too long to respond. Check your connection and try again.",
   );
-  if (response.status === 304) return null;
-  let result = {};
+  e.status = 0;
+  return e;
+};
+
+function request(path, body, conditional) {
+  if (body !== undefined)
+    return fetch("/api/" + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), READ_TIMEOUT_MS);
+  return fetch("/api/" + path, {
+    cache: "no-store",
+    signal: controller.signal,
+    headers: conditional && stateTag ? { "If-None-Match": stateTag } : {},
+  }).finally(() => clearTimeout(timer));
+}
+
+/* `conditional` sends If-None-Match so an unchanged /api/state costs a tiny 304
+   (resolved as null) instead of a full download. Conditional polls run quietly;
+   everything else drives the loading indicator.
+   `early` is a response promise that was started before the app loaded (core/boot.mjs). */
+export async function api(path, body, { conditional = false, early = null } = {}) {
+  const quiet = conditional;
+  if (!quiet) hooks.loading(+1);
   try {
-    result = await response.json();
-  } catch {
-    /* Non-JSON responses fall through to the generic message. */
+    let response;
+    try {
+      response = await (early || request(path, body, conditional));
+    } catch {
+      throw offline();
+    }
+    if (response.status === 304) return null;
+    let result = {};
+    try {
+      result = await response.json();
+    } catch {
+      /* Non-JSON responses fall through to the generic message. */
+    }
+    if (!response.ok) {
+      const e = new Error(
+        result.error || result.message || "Request failed. Please try again.",
+      );
+      e.status = response.status;
+      throw e;
+    }
+    if (path === "state") stateTag = response.headers.get("etag") || "";
+    return result;
+  } finally {
+    if (!quiet) hooks.loading(-1);
   }
-  if (!response.ok) {
-    const e = new Error(
-      result.error || result.message || "Request failed. Please try again.",
-    );
-    e.status = response.status;
-    throw e;
-  }
-  if (path === "state") stateTag = response.headers.get("etag") || "";
-  return result;
 }
 
 export function command(action, fields) {

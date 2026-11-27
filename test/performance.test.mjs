@@ -79,3 +79,45 @@ test("repeated polls are answered from the revision tag and never leak across us
   assert.equal(after.status, 200);
   assert.notEqual(after.headers.get("etag"), tag);
 });
+
+test("with several server instances, polls see changes made through another instance", async (t) => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "crm-multi-"));
+  const location = join(dir, "crm.sqlite");
+  const env = { CRM_MULTI_INSTANCE: "1" };
+  const a = await makeServer({ location, env });
+  const b = await makeServer({ location, env });
+  for (const app of [a, b]) await new Promise((done) => app.server.listen(0, "127.0.0.1", done));
+  t.after(async () => {
+    for (const app of [a, b]) {
+      await new Promise((done) => app.server.close(done));
+      await app.close();
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const urlA = "http://127.0.0.1:" + a.server.address().port;
+  const urlB = "http://127.0.0.1:" + b.server.address().port;
+  const setup = await fetch(urlA + "/api/setup", {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: urlA },
+    body: JSON.stringify({ name: "Owner", email: "o@example.test", password: "correct-horse-battery" }),
+  });
+  const cookie = setup.headers.get("set-cookie").split(";")[0];
+  const first = await fetch(urlA + "/api/state", { headers: { cookie } });
+  const tag = first.headers.get("etag");
+  assert.ok(tag);
+  assert.match(first.headers.get("server-timing") || "", /app;dur=/);
+  const same = await fetch(urlA + "/api/state", { headers: { cookie, "if-none-match": tag } });
+  assert.equal(same.status, 304);
+  // A change committed through instance B must not be hidden by instance A's 304.
+  await fetch(urlB + "/api/action", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie, origin: urlB },
+    body: JSON.stringify({ action: "createLead", name: "Buyer", phone: "123" }),
+  });
+  const after = await fetch(urlA + "/api/state", { headers: { cookie, "if-none-match": tag } });
+  assert.equal(after.status, 200);
+  assert.equal((await after.json()).leads.length, 1);
+});

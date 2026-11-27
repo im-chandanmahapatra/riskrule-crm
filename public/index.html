@@ -7,19 +7,43 @@
     <title>CRM</title>
     <link rel="icon" href="/logo.png" />
     <link rel="stylesheet" href="/styles.css" />
+    <!-- Starts the workspace request immediately, in parallel with the app code. -->
+    <script type="module" src="/core/boot.mjs" async></script>
+    <!-- Fetch every module at once instead of discovering them one import level at a time.
+         test/architecture.test.mjs fails if a module is missing from this list. -->
+    <link rel="modulepreload" href="/core/boot.mjs" />
+    <link rel="modulepreload" href="/core/dom.mjs" />
+    <link rel="modulepreload" href="/core/state.mjs" />
+    <link rel="modulepreload" href="/core/hooks.mjs" />
+    <link rel="modulepreload" href="/core/api.mjs" />
+    <link rel="modulepreload" href="/lib/ui-model.mjs" />
+    <link rel="modulepreload" href="/lib/icons.mjs" />
+    <link rel="modulepreload" href="/lib/html.mjs" />
+    <link rel="modulepreload" href="/core/dialog.mjs" />
+    <link rel="modulepreload" href="/lib/constants.mjs" />
+    <link rel="modulepreload" href="/core/state-selectors.mjs" />
+    <link rel="modulepreload" href="/lib/format.mjs" />
+    <link rel="modulepreload" href="/views/operations.mjs" />
+    <link rel="modulepreload" href="/views/shared.mjs" />
+    <link rel="modulepreload" href="/views/overview.mjs" />
+    <link rel="modulepreload" href="/views/leads.mjs" />
+    <link rel="modulepreload" href="/views/deals.mjs" />
+    <link rel="modulepreload" href="/views/team.mjs" />
+    <link rel="modulepreload" href="/views/reports.mjs" />
+    <link rel="modulepreload" href="/views/registry.mjs" />
+    <link rel="modulepreload" href="/dialogs/clients.mjs" />
+    <link rel="modulepreload" href="/dialogs/deals.mjs" />
+    <link rel="modulepreload" href="/dialogs/team.mjs" />
+    <link rel="modulepreload" href="/dialogs/import.mjs" />
+    <link rel="modulepreload" href="/dialogs/registry.mjs" />
+    <link rel="modulepreload" href="/app.js" />
   </head>
   <body>
-    <div id="app" aria-busy="true">
-      <main class="skeleton-page" aria-label="Opening workspace">
-        <div class="skeleton title"></div>
-        <div class="skeleton short"></div>
-        <div class="skeleton-row"><span class="skeleton dot"></span><div><span class="skeleton"></span><span class="skeleton short"></span></div></div>
-        <div class="skeleton-row"><span class="skeleton dot"></span><div><span class="skeleton"></span><span class="skeleton short"></span></div></div>
-        <div class="skeleton-row"><span class="skeleton dot"></span><div><span class="skeleton"></span><span class="skeleton short"></span></div></div>
-      </main>
-    </div>
+    <div id="progress" aria-hidden="true"></div>
+    <div id="app" aria-busy="true"><div class="shell skeleton-shell" aria-hidden="true"><aside class="sidebar"><div class="brand"><span class="skeleton sk-logo"></span><span class="skeleton sk-brand"></span></div><div class="sk-nav"><span class="skeleton sk-nav-item"></span><span class="skeleton sk-nav-item"></span><span class="skeleton sk-nav-item"></span><span class="skeleton sk-nav-item"></span><span class="skeleton sk-nav-item"></span><span class="skeleton sk-nav-item"></span><span class="skeleton sk-nav-item"></span></div></aside><div class="workspace"><header class="topbar"><span class="skeleton sk-crumb"></span><span class="skeleton sk-search"></span></header><div class="content"><div class="sk-head"><span class="skeleton title"></span><span class="skeleton short"></span></div><div class="metrics"><div class="panel sk-metric"><span class="skeleton short"></span><span class="skeleton sk-number"></span></div><div class="panel sk-metric"><span class="skeleton short"></span><span class="skeleton sk-number"></span></div><div class="panel sk-metric"><span class="skeleton short"></span><span class="skeleton sk-number"></span></div><div class="panel sk-metric"><span class="skeleton short"></span><span class="skeleton sk-number"></span></div></div><div class="panel sk-list"><div class="skeleton-row"><span class="skeleton dot"></span><div><span class="skeleton"></span><span class="skeleton short"></span></div></div><div class="skeleton-row"><span class="skeleton dot"></span><div><span class="skeleton"></span><span class="skeleton short"></span></div></div><div class="skeleton-row"><span class="skeleton dot"></span><div><span class="skeleton"></span><span class="skeleton short"></span></div></div><div class="skeleton-row"><span class="skeleton dot"></span><div><span class="skeleton"></span><span class="skeleton short"></span></div></div><div class="skeleton-row"><span class="skeleton dot"></span><div><span class="skeleton"></span><span class="skeleton short"></span></div></div><div class="skeleton-row"><span class="skeleton dot"></span><div><span class="skeleton"></span><span class="skeleton short"></span></div></div></div></div></div></div><p class="boot-note" role="status"><span class="spinner"></span>Slow connection. Still loading your workspace…</p></div>
     <dialog id="modal" aria-labelledby="dialog-title"></dialog>
     <div id="status" aria-live="polite"></div>
+    <p id="slow-note" role="status"><span class="spinner"></span>Slow connection. Still working…</p>
     <script type="module" src="/app.js"></script>
   </body>
 </html>
