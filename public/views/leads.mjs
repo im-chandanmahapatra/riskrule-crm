@@ -5,7 +5,7 @@ import { PAGE_SIZE, pipelineSteps, stages } from "../lib/constants.mjs";
 import { badge, date, dueState, initials, moment } from "../lib/format.mjs";
 import { btn, empty, opts, row, table } from "../lib/html.mjs";
 import { icon } from "../lib/icons.mjs";
-import { dayKey, filterLeads, paginate } from "../lib/ui-model.mjs";
+import { dayKey, filterLeads, paginate, possibleDuplicates } from "../lib/ui-model.mjs";
 import { pager, personCell, showMore, visibleRows } from "./shared.mjs";
 
 const stageOrder = [...pipelineSteps, "Lost"];
@@ -145,7 +145,17 @@ export function detail(l) {
     whatsapp,
     btn("History", "history", l.id, "ghost", "history"),
   ].join("");
-  return `<section class="detail panel" tabindex="-1" aria-label="Client details"><div class="detail-head"><span class="avatar">${h(initials(l.name))}</span><div><h2>${h(l.name)}</h2><p class="muted">${h([l.phone, l.email].filter(Boolean).join(" · ") || l.source)}</p></div></div>${stepper(l)}<div class="detail-actions">${actions}</div><div class="detail-meta"><span><small>Plot interest</small>${h(labelPlot(l.plotId))}</span><span><small>Assigned to</small>${h(person(l.assigneeId)?.name || (l.private ? "Owner (private)" : "Unassigned"))}</span><span><small>Next step</small>${h(l.nextAction || "—")}</span><span><small>Due</small>${l.due ? badge(dueState(l.due) === "Upcoming" ? date(l.due) : dueState(l.due)) : "—"}</span><span><small>Source</small>${h(l.source)}</span>${l.interest ? `<span><small>Preferences</small>${h(l.interest)}</span>` : ""}</div><div><h3>Recent activity</h3><br>${timeline}</div></section>`;
+  const twins = possibleDuplicates(l, data.leads);
+  const twinNote = twins.length
+    ? `<div class="match-note" role="note">${icon("alert")}<div><strong>Possible duplicate</strong><p>${twins.length === 1 ? "Another client has" : twins.length + " other clients have"} the same phone number or email.</p><ul>${twins
+        .slice(0, 3)
+        .map(
+          (t) =>
+            `<li><div><strong>${h(t.name)}</strong><small>${h(t.stage)} · ${h(person(t.assigneeId)?.name || (t.private ? "Owner (private)" : "Unassigned"))} · ${h(t.source)}</small></div>${btn("Open", "open", t.id, "ghost")}</li>`,
+        )
+        .join("")}</ul></div></div>`
+    : "";
+  return `<section class="detail panel" tabindex="-1" aria-label="Client details"><div class="detail-head"><span class="avatar">${h(initials(l.name))}</span><div><h2>${h(l.name)}</h2><p class="muted">${h([l.phone, l.email].filter(Boolean).join(" · ") || l.source)}</p></div></div>${twinNote}${stepper(l)}<div class="detail-actions">${actions}</div><div class="detail-meta"><span><small>Plot interest</small>${h(labelPlot(l.plotId))}</span><span><small>Assigned to</small>${h(person(l.assigneeId)?.name || (l.private ? "Owner (private)" : "Unassigned"))}</span><span><small>Next step</small>${h(l.nextAction || "—")}</span><span><small>Due</small>${l.due ? badge(dueState(l.due) === "Upcoming" ? date(l.due) : dueState(l.due)) : "—"}</span><span><small>Source</small>${h(l.source)}</span>${l.interest ? `<span><small>Preferences</small>${h(l.interest)}</span>` : ""}</div><div><h3>Recent activity</h3><br>${timeline}</div></section>`;
 }
 
 export function followups() {

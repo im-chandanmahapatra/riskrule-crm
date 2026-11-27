@@ -137,3 +137,20 @@ export function paginate(items, index, size) {
     items: items.slice(page * size, page * size + size),
   };
 }
+/* Same rule as the server's phoneKey(): digits only, last ten kept, ignored below seven digits. */
+export function phoneKey(value) {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  return digits.length < 7 ? "" : digits.slice(-10);
+}
+/* Other visible leads that share this lead's phone number or email, newest first. */
+export function possibleDuplicates(lead, leads) {
+  const key = phoneKey(lead.phone);
+  const mail = (lead.email || "").toLowerCase();
+  if (!key && !mail) return [];
+  return leads.filter(
+    (other) =>
+      other.id !== lead.id &&
+      ((key && phoneKey(other.phone) === key) ||
+        (mail && (other.email || "").toLowerCase() === mail)),
+  );
+}

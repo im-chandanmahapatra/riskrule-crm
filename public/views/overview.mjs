@@ -46,12 +46,12 @@ export function metrics() {
 }
 
 export const chartColours = [
-  "#1d5a53",
-  "#c98a2b",
-  "#7fa596",
-  "#a65f45",
-  "#d9c08c",
-  "#6b6a7f",
+  "#94390c",
+  "#c9923f",
+  "#556117",
+  "#d07a4a",
+  "#a3a25a",
+  "#7a6a5a",
 ];
 
 export function distribution() {
@@ -102,7 +102,7 @@ export function distribution() {
           "</button>",
       )
       .join("") +
-    '</div></div><div class="chart-body"><div class="donut"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="46" stroke-width="14" stroke="#e8e1d4" fill="none"/><g transform="rotate(-90 60 60)">' +
+    '</div></div><div class="chart-body"><div class="donut"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="46" stroke-width="14" stroke="#efe6d8" fill="none"/><g transform="rotate(-90 60 60)">' +
     arcs +
     "</g></svg><div><strong>" +
     total +

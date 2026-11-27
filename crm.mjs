@@ -16,6 +16,7 @@ import {
   email,
   price,
   checkVersion,
+  phoneKey,
 } from "./validation.mjs";
 import { operationsState, changeOperation } from "./operations.mjs";
 export { now, fail };
@@ -84,6 +85,36 @@ async function recordAssignment(q, me, lead, previous, recipientId, recipient) {
     now(),
   );
   await log(q, me, "Assigned lead", lead.name, previous, recipient);
+}
+const MAX_MATCHES = 5;
+/* Existing leads with the same phone number or email. Leads the person may open are described;
+   the rest are reported only as hidden, so the check never reveals another team's client. */
+async function contactMatches(q, me, users, phone, mail) {
+  const key = phoneKey(phone);
+  if (!key && !mail) return [];
+  const rows = await q(
+    "SELECT id,name,phone,email,stage,private,assignee_id,created_at FROM leads ORDER BY created_at DESC",
+  );
+  return rows
+    .filter(
+      (l) =>
+        (key && phoneKey(l.phone) === key) ||
+        (mail && l.email.toLowerCase() === mail),
+    )
+    .slice(0, MAX_MATCHES)
+    .map((l) =>
+      visible(me, l, users)
+        ? {
+            id: l.id,
+            name: l.name,
+            stage: l.stage,
+            assignee:
+              users.find((u) => u.id === l.assigneeId)?.name ||
+              (l.private ? "Owner (private)" : "Unassigned"),
+            visible: true,
+          }
+        : { visible: false },
+    );
 }
 export async function insertLead(q, x) {
   const name = required(x.name, "Name"),
@@ -321,6 +352,13 @@ export async function act(q, id, x) {
     case "createLead": {
       if (x.private) requireAccess(owner);
       if (x.plotId) await getPlot(x.plotId);
+      /* A buyer often reaches us twice (website, then WhatsApp or a walk-in). Unless the person
+         has already seen the matches and chosen to continue, return them instead of saving. */
+      if (x.confirmDuplicate !== true) {
+        required(x.name, "Name");
+        const matches = await contactMatches(q, me, users, str(x.phone, 60), email(x.email));
+        if (matches.length) return { duplicates: matches };
+      }
       const leadId = await insertLead(q, {
         ...x,
         sourceId: null,

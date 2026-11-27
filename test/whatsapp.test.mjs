@@ -92,3 +92,42 @@ test("verified WhatsApp messages create one shared enquiry and replay safely", a
     "Is the plot available?",
   ]);
 });
+test("a WhatsApp message from a known buyer joins their open lead", async (t) => {
+  const { openStore } = await import("../store.mjs");
+  const { bootstrap, act, state } = await import("../crm.mjs");
+  const { receiveMessages } = await import("../whatsapp.mjs");
+  const db = await openStore(":memory:");
+  t.after(() => db.close());
+  const owner = await db.tx((q) =>
+    bootstrap(q, { name: "Owner", email: "owner@example.test", password: "fixture-password-123" }),
+  );
+  const { id } = await db.tx((q) =>
+    act(q, owner, { action: "createLead", name: "Walk-in buyer", phone: "098765 43210", source: "Walk-in" }),
+  );
+  const message = (msgId, from) => ({
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        changes: [
+          {
+            field: "messages",
+            value: {
+              metadata: { phone_number_id: "123" },
+              messages: [{ id: msgId, from, type: "text", text: { body: "Hello from " + from } }],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const settings = { phoneId: "123" };
+  await db.tx((q) => receiveMessages(q, message("m-1", "919876543210"), settings));
+  await db.tx((q) => receiveMessages(q, message("m-2", "447700900123"), settings));
+  const snapshot = await db.tx((q) => state(q, owner));
+  assert.equal(snapshot.leads.length, 2, "only the unknown sender becomes a new lead");
+  const known = snapshot.leads.find((l) => l.id === id);
+  assert.equal(known.source, "Walk-in");
+  assert.ok(
+    snapshot.activities.some((a) => a.leadId === id && a.note === "Hello from 919876543210"),
+  );
+});

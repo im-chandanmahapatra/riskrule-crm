@@ -47,6 +47,13 @@ export function email(value) {
   if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) fail("Enter a valid email.");
   return v;
 }
+/* Comparable form of a phone number for duplicate checks: digits only, last ten kept, so
+   "+91 98765 43210", "098765-43210" and WhatsApp's "919876543210" all match.
+   Numbers with fewer than seven digits are too short to compare and return "". */
+export function phoneKey(value) {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  return digits.length < 7 ? "" : digits.slice(-10);
+}
 export function price(value) {
   if (
     value == null ||

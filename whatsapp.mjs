@@ -5,7 +5,18 @@ import {
   randomUUID,
 } from "node:crypto";
 import { insertLead } from "./crm.mjs";
-import { fail, now } from "./validation.mjs";
+import { fail, now, phoneKey } from "./validation.mjs";
+
+/* The newest open lead whose phone number matches the WhatsApp sender, e.g. a website
+   enquiry or walk-in who now writes on WhatsApp. Their message joins that record. */
+async function openLeadForPhone(q, sender) {
+  const key = phoneKey(sender);
+  if (!key) return null;
+  const rows = await q(
+    "SELECT id,phone FROM leads WHERE stage NOT IN ('Won','Lost') ORDER BY created_at DESC",
+  );
+  return rows.find((l) => phoneKey(l.phone) === key) || null;
+}
 
 export function whatsAppSettings(env) {
   const values = [
@@ -79,8 +90,9 @@ export async function receiveMessages(q, payload, settings) {
           "SELECT l.id FROM whatsapp_messages w JOIN leads l ON l.id=w.lead_id WHERE w.sender=? AND l.stage NOT IN ('Won','Lost') ORDER BY w.received_at DESC LIMIT 1",
           sender,
         );
+        const known = open || (await openLeadForPhone(q, sender));
         const leadId =
-          open?.id ||
+          known?.id ||
           (await insertLead(q, {
             name,
             phone: "+" + sender,

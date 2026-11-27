@@ -376,3 +376,35 @@ test("people change their own password with the current one", async (t) => {
     { status: 400 },
   );
 });
+test("duplicate contacts are shown before saving without revealing other teams' clients", async (t) => {
+  const { owner, staff, run, view } = await fixture(t);
+  const emp = await staff("dupemp", "Employee", "A");
+  const { id: first } = await run(owner, "createLead", {
+    name: "Original buyer",
+    phone: "+91 98765 43210",
+    email: "Buyer@Example.test",
+  });
+  // Same number written differently: the employee cannot see the unassigned lead, so only its existence is reported.
+  const blind = await run(emp, "createLead", { name: "Same buyer", phone: "098765-43210" });
+  assert.deepEqual(blind, { duplicates: [{ visible: false }] });
+  // Matching email for someone who can see the record: name, stage and assignee are returned.
+  const seen = await run(owner, "createLead", { name: "Again", email: "buyer@example.TEST" });
+  assert.equal(seen.duplicates.length, 1);
+  assert.equal(seen.duplicates[0].id, first);
+  assert.equal(seen.duplicates[0].name, "Original buyer");
+  assert.equal(seen.duplicates[0].assignee, "Unassigned");
+  assert.equal((await view(owner)).leads.length, 1, "nothing is saved while matches are pending");
+  // Confirming adds the client anyway.
+  const { id } = await run(emp, "createLead", {
+    name: "Same buyer",
+    phone: "098765-43210",
+    confirmDuplicate: true,
+  });
+  assert.ok(id);
+  assert.equal((await view(owner)).leads.length, 2);
+  // Numbers too short to compare never match.
+  await run(owner, "createLead", { name: "Short one", phone: "12345" });
+  assert.ok((await run(owner, "createLead", { name: "Short two", phone: "12345" })).id);
+  // A missing name is still reported as a validation error, not as a match.
+  await assert.rejects(run(owner, "createLead", { phone: "+919876543210" }), { status: 400 });
+});
