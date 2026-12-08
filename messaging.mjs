@@ -152,7 +152,7 @@ export async function changeMessaging(q, me, users, x, log) {
           "INSERT INTO conversation_members(conversation_id,user_id,last_read_at) VALUES(?,?,?)",
           id,
           me.id,
-          ts,
+          "",
         );
         await q(
           "INSERT INTO conversation_members(conversation_id,user_id,last_read_at) VALUES(?,?,?)",
@@ -188,7 +188,7 @@ export async function changeMessaging(q, me, users, x, log) {
             "INSERT INTO conversation_members(conversation_id,user_id,last_read_at) VALUES(?,?,?)",
             id,
             uid,
-            uid === me.id ? ts : "",
+            "",
           );
         }
         await log(q, me, "Created team channel", name);
@@ -205,7 +205,22 @@ export async function changeMessaging(q, me, users, x, log) {
         me.id,
       );
       if (!member) fail("You are not a member of this conversation.", 403);
-      const ts = now();
+      const [latestMsg] = await q(
+        "SELECT created_at FROM team_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 1",
+        convId,
+      );
+      const [latestRead] = await q(
+        "SELECT last_read_at FROM conversation_members WHERE conversation_id=? ORDER BY last_read_at DESC LIMIT 1",
+        convId,
+      );
+      let ts = now();
+      const floor = [latestMsg?.createdAt || "", latestRead?.lastReadAt || ""]
+        .sort()
+        .at(-1);
+      if (floor && ts <= floor) {
+        const parsed = Date.parse(floor);
+        if (Number.isFinite(parsed)) ts = new Date(parsed + 1).toISOString();
+      }
       const id = randomUUID();
       await q(
         "INSERT INTO team_messages(id,conversation_id,sender_id,sender_name,sender_role,body,created_at) VALUES(?,?,?,?,?,?,?)",

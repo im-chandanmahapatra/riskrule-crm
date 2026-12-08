@@ -347,12 +347,15 @@ test("Phase 07 disaster recovery & concurrency: backup/restore, Owner CLI passwo
   }
 
   // Run emergency Owner CLI password reset against live.sqlite
+  const cliEnv = {
+    ...process.env,
+    CRM_DATABASE_FILE: dbFile,
+    NEW_OWNER_PASSWORD: "recovered-owner-password-999",
+  };
+  delete cliEnv.DATABASE_URL;
+  delete cliEnv.CRM_DB_SCHEMA;
   const out = execFileSync(process.execPath, ["scripts/reset-owner-password.mjs"], {
-    env: {
-      ...process.env,
-      CRM_DATABASE_FILE: dbFile,
-      NEW_OWNER_PASSWORD: "recovered-owner-password-999",
-    },
+    env: cliEnv,
     encoding: "utf8",
   });
   assert.match(out, /Owner password reset/);
