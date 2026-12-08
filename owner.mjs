@@ -11,6 +11,7 @@ import {
   checkVersion,
 } from "./validation.mjs";
 import { computePerformanceMetrics, createSupportTicketRecord } from "./tickets.mjs";
+import { processRiskRuleEvent } from "./riskrule-webhook.mjs";
 
 const DEFAULT_SETTINGS = {
   slaUrgentHours: 2,
@@ -39,10 +40,14 @@ export async function ownerState(
       affiliatePayouts: [],
       webhookDeliveries: [],
       workspaceSettings: DEFAULT_SETTINGS,
+      companySync: null,
+      companyOrgs: [],
+      companyUsers: [],
+      companyTransactions: [],
     };
   }
 
-  const [rawAffiliates, rawPayouts, rawDeliveries, rawSettings] =
+  const [rawAffiliates, rawPayouts, rawDeliveries, rawSettings, rawCompanyTx, syncRows, orgSnapshots, userSnapshots] =
     await Promise.all([
       q("SELECT * FROM affiliates ORDER BY partner_name ASC"),
       q("SELECT * FROM affiliate_payouts ORDER BY paid_on DESC, created_at DESC LIMIT 100"),
@@ -50,6 +55,16 @@ export async function ownerState(
         ? q("SELECT * FROM webhook_deliveries ORDER BY created_at DESC LIMIT 50")
         : Promise.resolve([]),
       q("SELECT * FROM workspace_settings"),
+      q("SELECT * FROM company_transactions WHERE status='captured' ORDER BY paid_on DESC LIMIT 500"),
+      me.role === "Owner"
+        ? q("SELECT * FROM company_sync_state WHERE id='default' LIMIT 1")
+        : Promise.resolve([]),
+      me.role === "Owner"
+        ? q("SELECT * FROM company_org_snapshots ORDER BY created_at DESC LIMIT 100")
+        : Promise.resolve([]),
+      me.role === "Owner"
+        ? q("SELECT * FROM company_user_snapshots ORDER BY created_at DESC LIMIT 100")
+        : Promise.resolve([]),
     ]);
 
   const settings = { ...DEFAULT_SETTINGS };
@@ -65,10 +80,16 @@ export async function ownerState(
   const in7Days = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
   const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
 
-  const totalRevenue = sales.reduce((sum, s) => sum + Number(s.amount || 0), 0);
-  const revenue30d = sales
-    .filter((s) => String(s.soldOn || "") >= thirtyDaysAgo)
-    .reduce((sum, s) => sum + Number(s.amount || 0), 0);
+  const totalRevenue =
+    sales.reduce((sum, s) => sum + Number(s.amount || 0), 0) +
+    rawCompanyTx.reduce((sum, tx) => sum + Number(tx.amountInr || 0), 0);
+  const revenue30d =
+    sales
+      .filter((s) => String(s.soldOn || "") >= thirtyDaysAgo)
+      .reduce((sum, s) => sum + Number(s.amount || 0), 0) +
+    rawCompanyTx
+      .filter((tx) => String(tx.paidOn || "") >= thirtyDaysAgo)
+      .reduce((sum, tx) => sum + Number(tx.amountInr || 0), 0);
   const activeLeads = leads.filter((l) => !l.archivedAt);
   const wonLeads = activeLeads.filter((l) => l.stage === "Won").length;
   const expiringSoon = activeLeads.filter(
@@ -98,10 +119,15 @@ export async function ownerState(
     })
     .sort((a, b) => b.resolvedCount - a.resolvedCount || b.slaCompliance - a.slaCompliance);
 
-  // Affiliate metrics computed from real leads & sales
+  // Affiliate metrics computed from real leads, sales & synced company transactions
   const saleByLead = new Map();
   for (const s of sales) {
     saleByLead.set(s.leadId, (saleByLead.get(s.leadId) || 0) + Number(s.amount || 0));
+  }
+  for (const tx of rawCompanyTx) {
+    if (tx.leadId) {
+      saleByLead.set(tx.leadId, (saleByLead.get(tx.leadId) || 0) + Number(tx.amountInr || 0));
+    }
   }
   const payoutsByAff = new Map();
   for (const p of rawPayouts) {
@@ -112,7 +138,10 @@ export async function ownerState(
       (l) => (l.referralCode || "").toLowerCase() === a.code.toLowerCase(),
     );
     const paid = referred.filter((l) => l.stage === "Won");
-    const revenue = paid.reduce((sum, l) => sum + (saleByLead.get(l.id) || 0), 0);
+    const txRev = rawCompanyTx
+      .filter((tx) => !tx.leadId && (tx.referralCode || "").toLowerCase() === a.code.toLowerCase())
+      .reduce((sum, tx) => sum + Number(tx.amountInr || 0), 0);
+    const revenue = paid.reduce((sum, l) => sum + (saleByLead.get(l.id) || 0), 0) + txRev;
     const earnedInr = Math.round((revenue * Number(a.commissionPct || 0)) / 100);
     const paidOutInr = Math.round((payoutsByAff.get(a.id) || 0) / 100);
     return {
@@ -136,7 +165,7 @@ export async function ownerState(
   const ownerAnalytics = {
     totalRevenue,
     revenue30d,
-    confirmedUpgrades: sales.length,
+    confirmedUpgrades: sales.length + rawCompanyTx.length,
     totalTraders: activeLeads.length,
     conversionRate: activeLeads.length
       ? Math.round((wonLeads * 100) / activeLeads.length)
@@ -169,6 +198,10 @@ export async function ownerState(
     affiliatePayouts,
     webhookDeliveries: rawDeliveries,
     workspaceSettings: settings,
+    companySync: syncRows[0] || null,
+    companyOrgs: orgSnapshots,
+    companyUsers: userSnapshots,
+    companyTransactions: rawCompanyTx.slice(0, 100),
   };
 }
 
@@ -292,6 +325,8 @@ export async function changeOwner(q, me, users, x, log) {
       try {
         if (del.source === "support") {
           await createSupportTicketRecord(q, payload, me);
+        } else if (del.source === "riskrule") {
+          await processRiskRuleEvent(q, payload);
         }
         await q(
           "UPDATE webhook_deliveries SET status='processed',http_status=200,error_message='',retry_count=retry_count+1,updated_at=? WHERE id=?",

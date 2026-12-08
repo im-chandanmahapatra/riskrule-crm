@@ -653,10 +653,14 @@ export function systemSettingsView() {
 
     <section class="panel">
       <div class="section-head"><h2>Integrations &amp; Security Health</h2></div>
+      <div class="settings-row"><div><strong>RiskRule Company Bridge</strong><small>Control-plane sync &amp; management (/api/admin/*)</small></div>${badge(caps.companyBridgeConfigured ? "Active" : "Pending")}</div>
+      <div class="settings-row"><div><strong>RiskRule Core DB Sync</strong><small>Read-only Neon PostgreSQL payment &amp; sync-failure feed</small></div>${badge(caps.companyCoreDbConfigured ? "Active" : "Pending")}</div>
       <div class="settings-row"><div><strong>RiskRule Inbound Webhooks</strong><small>/webhooks/support &amp; /webhooks/riskrule (HMAC-SHA256)</small></div>${badge(caps.webhookConfigured ? "Active" : "Pending")}</div>
-      <div class="settings-row"><div><strong>Outbound Email (Resend)</strong><small>Ticket replies &amp; password recovery emails</small></div>${badge(caps.emailConfigured ? "Active" : "Pending")}</div>
+      <div class="settings-row"><div><strong>Supabase Private Storage</strong><small>Persistent attachment bucket (crm-attachments)</small></div>${badge(caps.supabaseStorageConfigured ? "Active" : "Pending")}</div>
+      <div class="settings-row"><div><strong>Outbound Email (Resend / Webhook)</strong><small>Ticket replies &amp; password recovery emails</small></div>${badge(caps.emailConfigured ? "Active" : "Pending")}</div>
       <div class="settings-row"><div><strong>WhatsApp Business Cloud API</strong><small>Inbound &amp; outbound customer messaging</small></div>${badge(caps.whatsappConfigured ? "Active" : "Pending")}</div>
       <div class="settings-row"><div><strong>Ask RiskRule Engine</strong><small>Knowledge Base retrieval + optional Gemini LLM</small></div>${badge(caps.geminiConfigured ? "Active" : "On track")}</div>
+      <div class="settings-row"><div><strong>Oreo AI Companion (Groq)</strong><small>3D workspace assistant &amp; tool runner</small></div>${badge(caps.groqConfigured ? "Active" : "Pending")}</div>
       <div class="settings-row"><div><strong>Account Security &amp; 2FA</strong><small>Change password, TOTP 2FA, and active sessions</small></div>${btn("Security settings", "account", "", true, "shield")}</div>
     </section>
   </div>

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { openStore } from "../store.mjs";
 import { act, state } from "../crm.mjs";
-import { seedDemo } from "../lib/demo.mjs";
+import { seedTestWorkspace } from "./helpers/fixtures.mjs";
 
 /* The UI modules are plain string builders over shared state, so they can run in Node
    with a tiny DOM stand-in. Any missing import or undefined name throws here instead of in a browser. */
@@ -47,7 +47,7 @@ const { personalNotesDrawer } = await import("../public/views/notes-drawer.mjs")
 async function world(t) {
   const db = await openStore(":memory:");
   t.after(() => db.close());
-  const ownerId = await seedDemo(db);
+  const ownerId = await seedTestWorkspace(db);
   const id = async (email) =>
     (await db.tx((q) => q("SELECT id FROM staff WHERE email=?", email)))[0].id;
   const mint = (fields) =>
@@ -188,13 +188,21 @@ for (const role of ["owner", "manager", "hr", "employee"]) {
         set({ managerWorkTab: "tasks" });
       }
       if (page === "Business Analytics" && role === "owner") {
-        for (const tab of ["support", "revenue", "traders", "customer360", "subscriptions", "plans", "billing", "affiliates"]) {
+        for (const tab of ["support", "revenue", "traders", "customer360", "subscriptions", "plans", "billing", "affiliates", "company"]) {
           set({ ownerAnalyticsTab: tab });
-          const htmlTab = views[page]();
-          clean(htmlTab, `owner Business Analytics (${tab})`);
-          if (tab === "plans") {
-            assert.match(htmlTab, /Unlimited/);
-            assert.match(htmlTab, /0 \/ 10 seats/);
+          if (tab === "company") {
+            for (const cTab of ["overview", "users", "orgs", "affiliates", "brokers", "settings"]) {
+              set({ companyTab: cTab });
+              clean(views[page](), `owner Business Analytics (company:${cTab})`);
+            }
+            set({ companyTab: "overview" });
+          } else {
+            const htmlTab = views[page]();
+            clean(htmlTab, `owner Business Analytics (${tab})`);
+            if (tab === "plans") {
+              assert.match(htmlTab, /Unlimited/);
+              assert.match(htmlTab, /0 \/ 10 seats/);
+            }
           }
         }
         set({ ownerAnalyticsTab: "support" });

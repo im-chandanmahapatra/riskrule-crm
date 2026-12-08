@@ -54,14 +54,18 @@ export async function ensureCustomer(q, input = {}) {
       "SELECT * FROM customers WHERE email=? AND merged_into_id IS NULL LIMIT 1",
       mail,
     );
-    if (row) existing = row;
+    if (row && (!rrUserId || !row.riskruleUserId || row.riskruleUserId === rrUserId)) {
+      existing = row;
+    }
   }
   if (!existing && pKey) {
     const [row] = await q(
       "SELECT * FROM customers WHERE phone_e164=? AND merged_into_id IS NULL LIMIT 1",
       pKey,
     );
-    if (row) existing = row;
+    if (row && (!rrUserId || !row.riskruleUserId || row.riskruleUserId === rrUserId)) {
+      existing = row;
+    }
   }
 
   if (existing) {
@@ -94,6 +98,14 @@ export async function ensureCustomer(q, input = {}) {
     return existing;
   }
 
+  let effectivePKey = pKey;
+  if (effectivePKey) {
+    const [phoneHolder] = await q(
+      "SELECT id FROM customers WHERE phone_e164=? AND merged_into_id IS NULL LIMIT 1",
+      effectivePKey,
+    );
+    if (phoneHolder) effectivePKey = "";
+  }
   const id = randomUUID();
   const customerCode = code || (await nextCustomerCodeFromDb(q));
   await q(
@@ -104,7 +116,7 @@ export async function ensureCustomer(q, input = {}) {
     name,
     mail,
     rawPhone,
-    pKey,
+    effectivePKey,
     broker,
     ts,
     ts,

@@ -22,8 +22,7 @@ export let chartMode = "source";
 export let sort = { key: "", dir: "asc" };
 export let shown = {};
 export let setup = false;
-export let demoMode = false; // true ONLY when server /api/setup reports isolated localhost demo mode
-export let entryScreen = "landing"; // landing | selector | login
+export let entryScreen = "login"; // login
 
 // Sidebar & Shell Notes Drawer
 export let sidebarCollapsed = readSidebarPref();
@@ -77,6 +76,8 @@ export let taskPriorityFilter = "";
 export let requestFilter = "All";
 export let perfPeriod = "all";
 export let auditQuery = "";
+export let companyTab = "overview"; // overview | users | orgs | affiliates | brokers | settings
+export let companyState = { loading: false, error: "", overview: null, users: null, orgs: null, affiliates: null, brokers: null, settings: null };
 
 export function set(patch) {
   if ("data" in patch) data = patch.data;
@@ -143,4 +144,6 @@ export function set(patch) {
   if ("requestFilter" in patch) requestFilter = patch.requestFilter;
   if ("perfPeriod" in patch) perfPeriod = patch.perfPeriod;
   if ("auditQuery" in patch) auditQuery = patch.auditQuery;
+  if ("companyTab" in patch) companyTab = patch.companyTab;
+  if ("companyState" in patch) companyState = { ...companyState, ...(patch.companyState || {}) };
 }

@@ -1,17 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { makeServer } from "../server.mjs";
-test("demo sign-in uses a different cookie from the owner workspace", async (t) => {
-  const demo = await makeServer({ location: ":memory:", demo: true });
-  await new Promise((done) => demo.server.listen(0, "127.0.0.1", done));
+import { loginAsRole, seedTestWorkspace } from "./helpers/fixtures.mjs";
+test("demo endpoints are removed and return 404", async (t) => {
+  const app = await makeServer({ location: ":memory:" });
+  await seedTestWorkspace(app.db);
+  await new Promise((done) => app.server.listen(0, "127.0.0.1", done));
   t.after(async () => {
-    await new Promise((done) => demo.server.close(done));
-    await demo.close();
+    await new Promise((done) => app.server.close(done));
+    await app.close();
   });
-  const url = "http://127.0.0.1:" + demo.server.address().port;
-  const response = await fetch(url + "/demo", { redirect: "manual" });
-  const cookie = response.headers.get("set-cookie").split(";")[0];
-  assert.match(cookie, /^crm_demo_session=/);
+  const url = "http://127.0.0.1:" + app.server.address().port;
+  assert.equal((await fetch(url + "/demo", { redirect: "manual" })).status, 404);
+  assert.equal((await fetch(url + "/oreo/preview.html", { redirect: "manual" })).status, 404);
+  const cookie = await loginAsRole(url, "owner");
+  assert.match(cookie, /^crm_session=/);
   assert.equal(
     (await fetch(url + "/api/state", { headers: { cookie } })).status,
     200,

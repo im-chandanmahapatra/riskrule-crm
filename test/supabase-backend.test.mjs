@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { makeServer } from "../server.mjs";
 import { validateDbConfig, migrations } from "../store.mjs";
+import { loginAsRole, seedTestWorkspace } from "./helpers/fixtures.mjs";
 
 async function req(baseUrl, path, { method = "GET", cookie = "", body = null } = {}) {
   const headers = {};
@@ -47,7 +48,8 @@ test("validateDbConfig validates PostgreSQL and Supabase configuration safely", 
 });
 
 test("Backend Phases 02-10: bootstrap, customers RR-C-XXXX & merge, personal notes isolation, complaints, bulk-assign & AI", async (t) => {
-  const app = await makeServer({ location: ":memory:", demo: true });
+  const app = await makeServer({ location: ":memory:" });
+  await seedTestWorkspace(app.db);
   await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
   const { port } = app.server.address();
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -57,9 +59,9 @@ test("Backend Phases 02-10: bootstrap, customers RR-C-XXXX & merge, personal not
     await app.close();
   });
 
-  const ownerCookie = await demoCookie(baseUrl, "owner");
-  const hrCookie = await demoCookie(baseUrl, "hr");
-  const empCookie = await demoCookie(baseUrl, "employee");
+  const ownerCookie = await loginAsRole(baseUrl, "owner");
+  const hrCookie = await loginAsRole(baseUrl, "hr");
+  const empCookie = await loginAsRole(baseUrl, "employee");
 
   // 1. Health + Bootstrap + Dashboard
   const health = await req(baseUrl, "/api/health");

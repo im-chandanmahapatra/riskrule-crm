@@ -1,0 +1,101 @@
+import { build } from "esbuild";
+import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { extname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const rootDir = fileURLToPath(new URL("..", import.meta.url));
+const srcPublic = join(rootDir, "public");
+const distPublic = join(rootDir, "dist", "public");
+
+const COPY_EXTS = new Set([
+  ".png",
+  ".svg",
+  ".ico",
+  ".webp",
+  ".woff2",
+  ".json",
+  ".webmanifest",
+  ".glb",
+  ".txt",
+]);
+
+async function copyStaticAssets(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await copyStaticAssets(srcPath);
+      continue;
+    }
+    const ext = extname(entry.name).toLowerCase();
+    if (!COPY_EXTS.has(ext)) continue;
+    const rel = relative(srcPublic, srcPath);
+    const dest = join(distPublic, rel);
+    await mkdir(join(dest, ".."), { recursive: true });
+    await cp(srcPath, dest);
+  }
+}
+
+await rm(distPublic, { recursive: true, force: true });
+await mkdir(distPublic, { recursive: true });
+
+const jsBuild = await build({
+  entryPoints: {
+    "core/boot": join(srcPublic, "core", "boot.mjs"),
+    app: join(srcPublic, "app.js"),
+    "oreo/boot": join(srcPublic, "oreo", "boot.mjs"),
+  },
+  outdir: distPublic,
+  bundle: true,
+  splitting: true,
+  format: "esm",
+  target: ["es2022"],
+  minify: true,
+  mangleQuoted: false,
+  legalComments: "none",
+  drop: ["console", "debugger"],
+  sourcemap: false,
+  metafile: true,
+  chunkNames: "chunks/[hash]",
+  entryNames: "[dir]/[name]",
+  loader: { ".js": "js", ".mjs": "js" },
+});
+
+// Minify CSS entrypoints separately so URLs and structure remain unchanged.
+for (const cssRel of ["styles.css", join("oreo", "oreo.css"), join("oreo", "customizer.css")]) {
+  await build({
+    entryPoints: [join(srcPublic, cssRel)],
+    outfile: join(distPublic, cssRel),
+    bundle: false,
+    minify: true,
+    legalComments: "none",
+    sourcemap: false,
+  });
+}
+
+await copyStaticAssets(srcPublic);
+
+// Rewrite index.html to preload only built hashed chunks + bundled entries, zero raw .mjs modules.
+const rawHtml = await readFile(join(srcPublic, "index.html"), "utf8");
+const chunkOutputs = Object.keys(jsBuild.metafile.outputs)
+  .map((out) => "/" + relative(distPublic, join(rootDir, out)).split(sep).join("/"))
+  .filter((p) => p.endsWith(".js") && !p.endsWith("/oreo/boot.js") && !p.includes("three"));
+
+const preloadTags = chunkOutputs
+  .sort()
+  .map((href) => `    <link rel="modulepreload" href="${href}" />`)
+  .join("\n");
+
+let builtHtml = rawHtml
+  .replace(/[ \t]*<link rel="modulepreload" href="[^"]+" \/>\r?\n?/g, "")
+  .replace('src="/core/boot.mjs"', 'src="/core/boot.js"')
+  .replace('src="/oreo/boot.mjs"', 'src="/oreo/boot.js"')
+  .replace('src="/app.js"', 'src="/app.js"');
+
+builtHtml = builtHtml.replace(
+  "  </head>",
+  `${preloadTags}\n  </head>`,
+);
+
+await writeFile(join(distPublic, "index.html"), builtHtml, "utf8");
+console.log(`Built hardened frontend to ${distPublic} (${Object.keys(jsBuild.metafile.outputs).length} JS outputs, 0 sourcemaps).`);

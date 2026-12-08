@@ -1,7 +1,7 @@
 /* Real Headless Chrome E2E verification over Chrome DevTools Protocol (zero npm deps).
    Verifies the complete user journey:
-   Landing Page -> Dev Workspace Selector -> Employee Panel -> HR Panel -> Owner Panel
-   across Desktop (1440px), Tablet (768px), and Mobile (390px) with 0 JS/CSP exceptions. */
+   Sign-In Screen -> Employee Panel -> HR Panel -> Manager Panel -> Owner Panel
+   across Desktop, Tablet, and Mobile viewports with 0 JS/CSP exceptions. */
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { makeServer } from "../server.mjs";
 import { act, bootstrap } from "../crm.mjs";
+import { seedTestWorkspace, TEST_ACCOUNTS, TEST_PASSWORD } from "../test/helpers/fixtures.mjs";
 
 const CHROME_CANDIDATES = [
   process.env.CHROME_PATH,
@@ -86,7 +87,8 @@ async function connectCdp(debugPort) {
   throw new Error("Chrome DevTools did not become ready.");
 }
 
-const app = await makeServer({ location: ":memory:", demo: true });
+const app = await makeServer({ location: ":memory:" });
+await seedTestWorkspace(app.db);
 await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
 const { port } = app.server.address();
 const base = `http://127.0.0.1:${port}`;
@@ -117,20 +119,26 @@ try {
     mobile: false,
   });
 
-  // 0. Landing Page -> Dev Workspace Selector
+  const loginInBrowser = async (role) => {
+    const email = TEST_ACCOUNTS[role] || TEST_ACCOUNTS.owner;
+    const status = await cdp.evalJs(`fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: ${JSON.stringify(email)}, password: ${JSON.stringify(TEST_PASSWORD)} })
+    }).then(r => r.status)`);
+    assert.equal(status, 200, `Login succeeded for ${role}`);
+    await cdp.send("Page.navigate", { url: base + "/" });
+  };
+
+  // 0. Clean Unauthenticated Sign-In Entry (zero demo buttons or selector)
   await cdp.send("Page.navigate", { url: base + "/" });
-  await cdp.waitFor('Boolean(document.querySelector(".landing-hero h1"))');
-  const landingText = await cdp.evalJs('document.body.innerText');
-  assert.match(landingText, /RiskRule/i);
-  await cdp.evalJs('document.querySelector(\'button[data-op="enterWorkspace"]\').click()');
-  await cdp.waitFor('Boolean(document.querySelector(".role-selector-grid"))');
-  const selectorText = await cdp.evalJs('document.body.innerText');
-  assert.match(selectorText, /Employee Workspace/);
-  assert.match(selectorText, /HR Workspace/);
-  assert.match(selectorText, /Owner Workspace/);
+  await cdp.waitFor('Boolean(document.getElementById("auth"))');
+  const loginText = await cdp.evalJs('document.body.innerText');
+  assert.match(loginText, /Welcome back/i);
+  assert.doesNotMatch(loginText, /Dev Role Selector/i);
 
   // 1. Employee Panel Journey (5 primary nav items + Notes Drawer + Customer 360° + Support Tickets + My Work + Ask AI)
-  await cdp.send("Page.navigate", { url: base + "/demo?as=employee" });
+  await loginInBrowser("employee");
   await cdp.waitFor('document.querySelector("main")?.dataset.page === "Dashboard"');
   const empNavCount = await cdp.evalJs('document.querySelectorAll(".sidebar .nav-item").length');
   assert.equal(empNavCount, 5, "Employee sidebar has exactly 5 simplified primary items");
@@ -194,7 +202,7 @@ try {
   assert.match(settingsText, /Chandan Broker Sync Note/, "Personal Note appears in Settings -> My Notes");
 
   // 2. HR Panel Journey (6 primary nav items + Bulk Lead Allocate + AI Assignment Contract + Shared Notes)
-  await cdp.send("Page.navigate", { url: base + "/demo?as=hr" });
+  await loginInBrowser("hr");
   await cdp.waitFor('document.querySelector("main")?.dataset.page === "Dashboard"');
   const hrNavCount = await cdp.evalJs('document.querySelectorAll(".sidebar .nav-item").length');
   assert.equal(hrNavCount, 6, "HR sidebar has exactly 6 simplified primary items");
@@ -223,14 +231,14 @@ try {
   await cdp.waitFor('document.getElementById("view")?.textContent.includes("Dry-Run Distribution Preview")');
 
   // Verify allocated leads now appear in Employee My Work
-  await cdp.send("Page.navigate", { url: base + "/demo?as=employee" });
+  await loginInBrowser("employee");
   await cdp.waitFor('document.querySelector("main")?.dataset.page === "Dashboard"');
   await cdp.evalJs('location.hash = "My%20Work"');
   await cdp.waitFor('document.querySelector("main")?.dataset.page === "My Work"');
   assert.ok(await cdp.evalJs('document.getElementById("view")?.textContent.includes("Assigned Leads (5)")'), "Employee received HR bulk-allocated leads!");
 
   // 2b. Manager Workspace Journey
-  await cdp.send("Page.navigate", { url: base + "/demo?as=manager" });
+  await loginInBrowser("manager");
   await cdp.waitFor('document.querySelector("main")?.dataset.page === "Overview"');
   const mgrText = await cdp.evalJs('document.getElementById("view")?.textContent');
   assert.match(mgrText, /Team Supervision & Performance/);
@@ -239,7 +247,7 @@ try {
   await cdp.waitFor('document.querySelector("main")?.dataset.page === "Team Workload"');
 
   // 3. Owner Panel Journey (5 primary nav items + Executive Rings + People Date Filters + Confidential Complaints)
-  await cdp.send("Page.navigate", { url: base + "/demo?as=owner" });
+  await loginInBrowser("owner");
   await cdp.waitFor('document.querySelector("main")?.dataset.page === "Overview"');
   const ownerNavCount = await cdp.evalJs('document.querySelectorAll(".sidebar .nav-item").length');
   assert.equal(ownerNavCount, 5, "Owner sidebar has exactly 5 simplified primary items");
@@ -250,7 +258,7 @@ try {
   }
 
   // Responsive checks across all 6 target viewports: 1920, 1440, 1366, 1024, 768, 390
-  await cdp.send("Page.navigate", { url: base + "/demo?as=employee" });
+  await loginInBrowser("employee");
   await cdp.waitFor('document.querySelector("main")?.dataset.page === "Dashboard"');
   for (const [w, h] of [
     [1920, 1080],
@@ -278,12 +286,12 @@ try {
   }
 
   // Empty-workspace verification (0 tickets, 0 tasks, 0 leads -> neutral rings & honest empty states)
-  const emptyApp = await makeServer({ location: ":memory:", demo: false });
+  const emptyApp = await makeServer({ location: ":memory:" });
   await new Promise((r) => emptyApp.server.listen(0, "127.0.0.1", r));
   try {
     const emptyPort = emptyApp.server.address().port;
     const ownerId = await emptyApp.db.tx((q) =>
-      bootstrap(q, { name: "Owner", email: "owner@empty.test", password: "empty-password-123", demo: false }),
+      bootstrap(q, { name: "Owner", email: "owner@empty.test", password: "empty-password-123" }),
     );
     await emptyApp.db.tx((q) =>
       act(q, ownerId, {
@@ -297,8 +305,6 @@ try {
     );
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${emptyPort}/` });
-    await cdp.waitFor('Boolean(document.querySelector("button[data-op=enterWorkspace]"))');
-    await cdp.evalJs('document.querySelector("button[data-op=enterWorkspace]").click()');
     await cdp.waitFor('Boolean(document.getElementById("auth"))');
     await cdp.evalJs(`(() => {
       const f = document.getElementById("auth");
@@ -327,7 +333,7 @@ try {
 
   cdp.ws.close();
   console.log(
-    "PASS: Real Chrome E2E verified Landing -> Dev Selector -> Employee -> HR -> Manager -> Owner + Empty DB across 6 viewports (1920..390) with 0 exceptions.",
+    "PASS: Real Chrome E2E verified Sign-In -> Employee -> HR -> Manager -> Owner + Empty DB across 6 viewports (1920..390) with 0 exceptions.",
   );
 } finally {
   chrome.kill();

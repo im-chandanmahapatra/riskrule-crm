@@ -56,11 +56,15 @@ export function validateDbConfig(env = process.env) {
     throw Error("SUPABASE_URL must be a valid https://<project>.supabase.co URL.");
   if (supabaseUrl && !env.SUPABASE_SECRET_KEY)
     throw Error("SUPABASE_SECRET_KEY is required when SUPABASE_URL is configured.");
+  const coreDbUrl = String(env.RISKRULE_CORE_DATABASE_URL || "").trim();
+  if (coreDbUrl && !/^postgres(?:ql)?:\/\//.test(coreDbUrl))
+    throw Error("RISKRULE_CORE_DATABASE_URL must be a postgres:// or postgresql:// connection string.");
   return {
     kind: isPg ? "postgres" : "sqlite",
     schema,
     hasDatabaseUrl: isPg,
     hasSupabaseStorage: Boolean(supabaseUrl && env.SUPABASE_SECRET_KEY),
+    hasCompanyCoreDb: Boolean(coreDbUrl),
   };
 }
 

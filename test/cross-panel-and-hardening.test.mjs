@@ -9,9 +9,11 @@ import { makeServer } from "../server.mjs";
 import { openStore } from "../store.mjs";
 import { bootstrap, verifyPassword } from "../crm.mjs";
 import { totpToken } from "../lib/totp.mjs";
+import { loginAsRole, seedTestWorkspace } from "./helpers/fixtures.mjs";
 
 async function startTestApp(t, opts = {}) {
-  const app = await makeServer({ location: ":memory:", demo: true, ...opts });
+  const app = await makeServer({ location: ":memory:", ...opts });
+  await seedTestWorkspace(app.db);
   t.after(async () => {
     app.server.closeAllConnections?.();
     await new Promise((r) => app.server.close(r));
@@ -19,12 +21,7 @@ async function startTestApp(t, opts = {}) {
   });
   await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
   const base = "http://127.0.0.1:" + app.server.address().port;
-  const loginAs = async (role = "") => {
-    const res = await fetch(base + "/demo" + (role ? "?as=" + role : ""), {
-      redirect: "manual",
-    });
-    return res.headers.get("set-cookie").split(";")[0];
-  };
+  const loginAs = (role = "owner") => loginAsRole(base, role || "owner");
   const getJson = async (path, cookie) =>
     (await fetch(base + path, { headers: { cookie } })).json();
   const postJson = (path, cookie, body) =>

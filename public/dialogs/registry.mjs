@@ -40,6 +40,8 @@ import {
   recordPayoutDialog,
   mergeLeadDialog,
   erasePiiDialog,
+  companyOrgQuotaDialog,
+  companyDirectPayoutDialog,
 } from "./owner.mjs";
 
 export const dialogActions = {
@@ -87,4 +89,6 @@ export const dialogActions = {
   recordPayoutDialog: recordPayoutDialog,
   mergeLead: mergeLeadDialog,
   erasePii: erasePiiDialog,
+  companyOrgQuotaDialog: companyOrgQuotaDialog,
+  companyDirectPayoutDialog: companyDirectPayoutDialog,
 };

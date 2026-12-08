@@ -1,6 +1,8 @@
 import { safe as h, dayKey } from "../lib/ui-model.mjs";
-import { saved, showDialog } from "../core/dialog.mjs";
-import { data } from "../core/state.mjs";
+import { apiRequest } from "../core/api.mjs";
+import { hooks } from "../core/hooks.mjs";
+import { saved, showDialog, toast } from "../core/dialog.mjs";
+import { companyState, data, set } from "../core/state.mjs";
 import { article, lead } from "../core/state-selectors.mjs";
 import { ticketCategories } from "../lib/constants.mjs";
 import { inputField, selectField, textField } from "../lib/html.mjs";
@@ -114,5 +116,66 @@ export function erasePiiDialog(leadId) {
       ),
     "Erase PII",
     { confirm: "alert", danger: true },
+  );
+}
+
+export function companyOrgQuotaDialog(orgId) {
+  const orgs = companyState.orgs?.organizations || data.companyOrgs || [];
+  const org = orgs.find((o) => o.id === orgId);
+  if (!org) return;
+  showDialog(
+    `Organization Quotas · ${org.name}`,
+    fields(
+      selectField("Status", "status", [["TRIAL", "TRIAL"], ["ACTIVE", "ACTIVE"], ["SUSPENDED", "SUSPENDED"]], org.status || "ACTIVE"),
+      inputField("Student Seat Limit", "seatLimit", String(org.seatLimit ?? 5), "number", 'required min="1" max="25000"'),
+      inputField("Staff Seat Limit", "staffLimit", String(org.staffLimit ?? 2), "number", 'required min="1" max="5000"'),
+      inputField("AI Credits Limit", "aiCreditsLimit", String(org.aiCreditsLimit ?? 500), "number", 'required min="0" max="5000000"'),
+    ),
+    async (f) => {
+      await apiRequest(`company/organizations/${encodeURIComponent(org.id)}/controls`, {
+        method: "PATCH",
+        body: {
+          status: f.status,
+          seatLimit: Number(f.seatLimit),
+          staffLimit: Number(f.staffLimit),
+          aiCreditsLimit: Number(f.aiCreditsLimit),
+        },
+      });
+      const next = await apiRequest("company/organizations");
+      set({ companyState: { orgs: next, error: "" } });
+      await hooks.refresh();
+      toast(`Updated quotas for ${org.name}.`);
+    },
+    "Save Quotas",
+  );
+}
+
+export function companyDirectPayoutDialog(key) {
+  const [affiliateId, name, balance] = String(key || "").split("|");
+  if (!affiliateId) return;
+  showDialog(
+    `Direct Affiliate Payout · ${name || "Partner"}`,
+    `<p class="subtitle">Available balance: ₹${h(balance || "0")}</p>` +
+      fields(
+        inputField("Amount (INR)", "amount", String(Number(balance) > 0 ? balance : 500), "number", 'required min="1" step="1"'),
+        inputField("Payout Method", "method", "Direct Bank Transfer", "text", 'required maxlength="120"'),
+        inputField("Notes / UTR Reference", "notes", "", "text", 'maxlength="240"'),
+      ),
+    async (f) => {
+      await apiRequest("company/affiliates/direct-payout", {
+        method: "POST",
+        body: {
+          affiliateId,
+          amount: Number(f.amount),
+          method: f.method,
+          notes: f.notes,
+        },
+      });
+      const next = await apiRequest("company/affiliates");
+      set({ companyState: { affiliates: next, error: "" } });
+      await hooks.refresh();
+      toast("Direct affiliate payout issued.");
+    },
+    "Issue Payout",
   );
 }

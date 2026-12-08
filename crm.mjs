@@ -177,66 +177,6 @@ export async function bootstrap(q, x) {
     1,
   );
   await seedKnowledgeBase(q);
-  if (x.demo === true) {
-    const plans = [
-      ["RR-PRO-M", "RiskRule Pro Monthly", 999, "unlimited", null],
-      ["RR-PRO-Y", "RiskRule Pro Annual", 8999, "unlimited", null],
-      ["RR-FLOW-Y", "Flow Intelligence + Lunar AI Annual", 14999, "unlimited", null],
-      ["RR-PROP-10", "Prop Firm Desk · 10 Seats", 49999, "limited", 10],
-    ];
-    const sampleTraders = [
-      [
-        "Aarav Mehta",
-        "aarav.mehta@example.test",
-        "riskrule.in",
-        "Intraday NIFTY & BANKNIFTY options · Dhan",
-        false,
-      ],
-      [
-        "Naina Rao",
-        "naina.rao@example.test",
-        "Referral (/r/)",
-        "Swing & positional equities · Angel One",
-        false,
-      ],
-      [
-        "Kabir Das",
-        "kabir.das@example.test",
-        "WhatsApp",
-        "Funded prop desk evaluation · Delta Exchange & Dhan",
-        false,
-      ],
-      [
-        "Mira Kapoor",
-        "mira.kapoor@example.test",
-        "Direct",
-        "High-volume options desk · Lunar AI & Flow Intelligence",
-        true,
-      ],
-    ];
-    for (const [i, [code, name, amount, planType, seatLimit]] of plans.entries()) {
-      const plotId = randomUUID();
-      await q(
-        "INSERT INTO plots(id,code,name,price,plan_type,seat_limit) VALUES(?,?,?,?,?,?)",
-        plotId,
-        code,
-        name,
-        amount,
-        planType,
-        seatLimit,
-      );
-      const [traderName, traderEmail, source, interest, isPrivate] =
-        sampleTraders[i];
-      await insertLead(q, {
-        name: traderName,
-        email: traderEmail,
-        plotId,
-        source,
-        interest,
-        private: isPrivate,
-      });
-    }
-  }
   return id;
 }
 const MAX_DUE_NOTIFICATIONS = 25;

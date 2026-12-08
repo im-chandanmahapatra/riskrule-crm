@@ -34,6 +34,7 @@ import {
   auditExplorerView,
   systemSettingsView,
 } from "./owner.mjs";
+import { companyPlatformView } from "./company.mjs";
 import { managerWorkloadView } from "./manager.mjs";
 import {
   hrEmpTab,
@@ -115,6 +116,7 @@ function ownerAnalyticsWorkspace() {
     ["plans", "Plans & Tiers"],
     ["billing", "Billing & Desks"],
     ["affiliates", "Affiliates"],
+    ["company", "Company Platform"],
   ]
     .map(
       ([id, label]) =>
@@ -136,7 +138,9 @@ function ownerAnalyticsWorkspace() {
               ? operations.views["Billing & Desks"]()
               : ownerAnalyticsTab === "affiliates"
                 ? affiliatesView()
-                : supportAnalyticsView();
+                : ownerAnalyticsTab === "company"
+                  ? companyPlatformView()
+                  : supportAnalyticsView();
   return tabs + body;
 }
 

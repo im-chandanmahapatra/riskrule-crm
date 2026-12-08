@@ -355,8 +355,11 @@ test("POST /webhooks/support verifies HMAC-SHA256 signature and auto-creates sup
   assert.equal((await replay.json()).duplicate, true);
 });
 
+import { loginAsRole, seedTestWorkspace } from "./helpers/fixtures.mjs";
+
 test("Phase 02 employee workflows: requests, attachments RBAC, CSAT, FRT, attendance, prefs, and SSE", async (t) => {
-  const app = await makeServer({ location: ":memory:", demo: true });
+  const app = await makeServer({ location: ":memory:" });
+  await seedTestWorkspace(app.db);
   t.after(async () => {
     app.server.closeAllConnections?.();
     await new Promise((r) => app.server.close(r));
@@ -365,14 +368,8 @@ test("Phase 02 employee workflows: requests, attachments RBAC, CSAT, FRT, attend
   await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
   const base = "http://127.0.0.1:" + app.server.address().port;
 
-  const loginAs = async (role) => {
-    const res = await fetch(base + "/demo" + (role ? "?as=" + role : ""), {
-      redirect: "manual",
-    });
-    return res.headers.get("set-cookie").split(";")[0];
-  };
-  const empCookie = await loginAs("employee");
-  const hrCookie = await loginAs("hr");
+  const empCookie = await loginAsRole(base, "employee");
+  const hrCookie = await loginAsRole(base, "hr");
 
   const getState = async (cookie) =>
     (await fetch(base + "/api/state", { headers: { cookie } })).json();

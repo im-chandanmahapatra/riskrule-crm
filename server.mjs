@@ -1,5 +1,5 @@
 import http from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { randomBytes, createHash, scryptSync } from "node:crypto";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { openStore, migrations } from "./store.mjs";
@@ -28,6 +28,9 @@ import { bulkAssignLeads, getLeadAssignmentRules, saveLeadAssignmentRules } from
 import { getBootstrap, getDashboard, getPeoplePerformance } from "./bootstrap.mjs";
 import { createCompanion } from "./lib/oreo/service.mjs";
 import { processRiskRuleEvent } from "./riskrule-webhook.mjs";
+import { createCompanyBridge, hasCompanyBridgeConfig } from "./riskrule-bridge.mjs";
+import { createCompanySync, openReadOnlyCorePool, hasCompanyCoreDbConfig } from "./company-sync.mjs";
+import { commsCapabilities } from "./lib/comms.mjs";
 import { today } from "./validation.mjs";
 import { createUploadStore } from "./lib/uploads.mjs";
 import { createEventBus } from "./lib/events.mjs";
@@ -49,12 +52,12 @@ import {
 } from "./lib/http.mjs";
 import {
   createRateLimiter,
+  enforceRateLimit,
   hitPersistentRateLimit,
   resetPersistentRateLimit,
 } from "./lib/rate-limit.mjs";
 import { verifyTotp, hashRecoveryCode } from "./lib/totp.mjs";
 import { createLogger, silentLogger } from "./lib/logger.mjs";
-import { seedDemo } from "./lib/demo.mjs";
 
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
@@ -70,18 +73,25 @@ const decoyHash = () => {
   }
   return decoy;
 };
-const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
+const rawPublicDir = fileURLToPath(new URL("./public/", import.meta.url));
+const builtPublicDir = fileURLToPath(new URL("./dist/public/", import.meta.url));
+const builtIndexFile = fileURLToPath(new URL("./dist/public/index.html", import.meta.url));
 const SESSION_SECONDS = 12 * 3600;
 
-export async function makeServer({ location, env = {}, demo = false, logger = silentLogger }) {
-  if (demo && location !== ":memory:")
-    throw Error("Use an isolated memory database for demo mode.");
+export async function makeServer({ location, env = {}, logger = silentLogger }) {
+  const publicDir =
+    env.CRM_SERVE_RAW_PUBLIC !== "1" && existsSync(builtIndexFile)
+      ? builtPublicDir
+      : rawPublicDir;
   const db = await openStore(location, env);
-  const uploads = createUploadStore(location);
+  const uploads = createUploadStore(location, env);
   const events = createEventBus();
-  const messaging = demo ? null : whatsAppSettings(env);
-  const portal = demo ? null : createPortal(env);
+  const messaging = whatsAppSettings(env);
+  const portal = createPortal(env);
   const sync = createSync(db, portal);
+  const companyBridge = hasCompanyBridgeConfig(env) ? createCompanyBridge(env) : null;
+  const coreDbPool = hasCompanyCoreDbConfig(env) ? await openReadOnlyCorePool(env) : null;
+  const companySync = createCompanySync({ db, bridge: companyBridge, env, readOnlyPool: coreDbPool });
   const serveStatic = createStaticServer(publicDir);
   const started = Date.now();
   const secure = env.CRM_PUBLIC_ORIGIN?.startsWith("https://") === true;
@@ -89,6 +99,12 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
   // Failed sign-ins are throttled per network address and, separately, per account.
   const byAddress = createRateLimiter({ limit: 20, windowMs: 10 * 60 * 1000 });
   const byAccount = createRateLimiter({ limit: 8, windowMs: 10 * 60 * 1000 });
+  const globalApiIp = createRateLimiter({ limit: 300, windowMs: 60 * 1000 });
+  const webhookIp = createRateLimiter({ limit: 120, windowMs: 60 * 1000 });
+  const mutationRate = createRateLimiter({ limit: 120, windowMs: 60 * 1000 });
+  const aiRate = createRateLimiter({ limit: 20, windowMs: 60 * 1000 });
+  const companyBridgeRate = createRateLimiter({ limit: 40, windowMs: 60 * 1000 });
+  const uploadRate = createRateLimiter({ limit: 20, windowMs: 60 * 1000 });
   let syncError = "";
   /* Several processes share one database on serverless hosts (Vercel) or when CRM_MULTI_INSTANCE=1.
      A process-local counter cannot see changes made by the others, so there the snapshot tag is a
@@ -117,9 +133,13 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
   const timer = portal
     ? setInterval(() => runSync().catch(() => {}), 60000).unref()
     : null;
-  const demoId = demo ? await seedDemo(db) : undefined;
+  const companySyncInterval = Number(env.RISKRULE_SYNC_INTERVAL_MS || 120000);
+  const companyTimer =
+    !multiInstance && (companyBridge?.isConfigured() || coreDbPool) && companySyncInterval >= 15000
+      ? setInterval(() => companySync().then(() => bump()).catch(() => {}), companySyncInterval).unref()
+      : null;
 
-  const sessionCookie = demo ? "crm_demo_session" : "crm_session";
+  const sessionCookie = "crm_session";
   const sessionPattern = new RegExp(
     "(?:^|;\\s*)" + sessionCookie + "=([a-f0-9]{64})(?:;|$)",
   );
@@ -185,7 +205,12 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
         fail("Unrecognized host.", 403);
       const url = new URL(req.url, "http://localhost");
       const path = url.pathname;
+      const reqIp = clientAddress(req);
+      if (path !== "/api/health" && (path.startsWith("/api/") || path.startsWith("/webhooks/"))) {
+        enforceRateLimit(globalApiIp, "g:" + reqIp, res, "Rate limit exceeded. Slow down and retry shortly.");
+      }
       if (path === "/webhooks/whatsapp" && messaging) {
+        enforceRateLimit(webhookIp, "wh:" + reqIp, res, "Webhook rate limit exceeded.");
         if (req.method === "GET") {
           const challenge = verifySubscription(url, messaging);
           res.writeHead(200, { "Content-Type": "text/plain" });
@@ -200,6 +225,7 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
         return send(200, { ok: true });
       }
       if (path === "/webhooks/support") {
+        enforceRateLimit(webhookIp, "wh:" + reqIp, res, "Webhook rate limit exceeded.");
         if (req.method !== "POST") fail("Method unavailable.", 405);
         const bytes = await rawBody(req);
         verifySupportWebhook(
@@ -267,6 +293,7 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
         }
       }
       if (path === "/webhooks/riskrule") {
+        enforceRateLimit(webhookIp, "wh:" + reqIp, res, "Webhook rate limit exceeded.");
         if (req.method !== "POST") fail("Method unavailable.", 405);
         const bytes = await rawBody(req);
         verifySupportWebhook(
@@ -348,38 +375,6 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
           return send(503, { status: "unavailable" });
         }
       }
-      if (req.method === "GET" && path === "/demo" && demo && localHost) {
-        const asRole = url.searchParams.get("as");
-        const targetId = await db.tx(async (q) => {
-          if (asRole === "employee") {
-            const [emp] = await q(
-              "SELECT id FROM staff WHERE role='Employee' AND active=1 ORDER BY name LIMIT 1",
-            );
-            return emp?.id || demoId;
-          }
-          if (asRole === "hr") {
-            const [hr] = await q(
-              "SELECT id FROM staff WHERE role='HR' AND active=1 LIMIT 1",
-            );
-            return hr?.id || demoId;
-          }
-          if (asRole === "manager") {
-            const [mgr] = await q(
-              "SELECT id FROM staff WHERE role='Manager' AND active=1 LIMIT 1",
-            );
-            return mgr?.id || demoId;
-          }
-          return demoId;
-        });
-        res.setHeader("Set-Cookie", cookie(await db.tx((q) => signIn(q, targetId)), SESSION_SECONDS));
-        res.writeHead(302, { Location: "/" });
-        return res.end();
-      }
-      if (decodeURIComponent(path).startsWith('/oreo/preview') && (env.NODE_ENV==='production'||env.VERCEL||env.OREO_DEV_PREVIEW!=='1')) fail('Page unavailable.',404);
-      if(path==='/api/oreo/preview-config'&&req.method==='GET'){
-        if(env.NODE_ENV==='production'||env.VERCEL||env.OREO_DEV_PREVIEW!=='1'||!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress))fail('Page unavailable.',404);
-        return send(200,{enabled:true});
-      }
       if ((req.method === "GET" || req.method === "HEAD") && !path.startsWith("/api/"))
         return await serveStatic(req, res, path);
       if (!path.startsWith("/api/")) fail("Page unavailable.", 404);
@@ -399,7 +394,7 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
         if (env.OREO_ENABLED === '0' || ((env.VERCEL || env.NODE_ENV === 'production') && env.OREO_ENABLED !== '1')) fail('Companion is disabled.', 404);
         await db.tx(identify, { readOnly: true });
         await oreo.checkDatabase();
-        if (req.method === 'GET' && path === '/api/oreo/preferences') return send(200, {...await oreo.preferences(), capabilities:{three:env.OREO_3D_ENABLED!=='0',voice:false,preview:env.OREO_DEV_PREVIEW==='1'&&env.NODE_ENV!=='production'&&!env.VERCEL}});
+        if (req.method === 'GET' && path === '/api/oreo/preferences') return send(200, {...await oreo.preferences(), capabilities:{three:env.OREO_3D_ENABLED!=='0',voice:false}});
         if (req.method === 'GET' && path === '/api/oreo/history') return send(200, await oreo.history());
       }
       if (req.method === "GET" && path === "/api/setup")
@@ -408,7 +403,6 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
             async (q) => !(await q("SELECT id FROM staff LIMIT 1")).length,
             { readOnly: true },
           ),
-          demoMode: Boolean(demo && localHost),
         });
       if (req.method === "GET" && path === "/api/events") {
         const user = await db.tx(identify, { readOnly: true });
@@ -453,7 +447,7 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
           }
           return att;
         }, { readOnly: true });
-        const bytes = uploads.read(meta.storageKey);
+        const bytes = await uploads.read(meta.storageKey, meta.storageProvider);
         res.writeHead(200, {
           "Content-Type": meta.mimeType,
           "Content-Length": bytes.length,
@@ -530,24 +524,39 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
           const page = Math.max(1, Number(url.searchParams.get("page") || 1));
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 50)));
           const qStr = String(url.searchParams.get("q") || "").trim().toLowerCase();
-          const all = (await q("SELECT * FROM audit ORDER BY at DESC LIMIT 1000")).map(
-            (a) => ({ ...a, from: a.previous, to: a.recipient }),
-          );
-          const filtered = qStr
-            ? all.filter((a) =>
-                [a.action, a.subject, a.actor, a.from, a.to]
-                  .join(" ")
-                  .toLowerCase()
-                  .includes(qStr),
-              )
-            : all;
           const offset = (page - 1) * limit;
+          if (!qStr) {
+            const [[cntRow], rows] = await Promise.all([
+              q("SELECT COUNT(*) AS cnt FROM audit"),
+              q("SELECT * FROM audit ORDER BY at DESC LIMIT ? OFFSET ?", limit, offset),
+            ]);
+            const total = Number(cntRow?.cnt || 0);
+            return {
+              items: rows.map((a) => ({ ...a, from: a.previous, to: a.recipient })),
+              total,
+              page,
+              limit,
+              pages: Math.max(1, Math.ceil(total / limit)),
+            };
+          }
+          const like = `%${qStr}%`;
+          const [[cntRow], rows] = await Promise.all([
+            q(
+              "SELECT COUNT(*) AS cnt FROM audit WHERE LOWER(action) LIKE ? OR LOWER(subject) LIKE ? OR LOWER(actor) LIKE ? OR LOWER(previous) LIKE ? OR LOWER(recipient) LIKE ?",
+              like, like, like, like, like,
+            ),
+            q(
+              "SELECT * FROM audit WHERE LOWER(action) LIKE ? OR LOWER(subject) LIKE ? OR LOWER(actor) LIKE ? OR LOWER(previous) LIKE ? OR LOWER(recipient) LIKE ? ORDER BY at DESC LIMIT ? OFFSET ?",
+              like, like, like, like, like, limit, offset,
+            ),
+          ]);
+          const total = Number(cntRow?.cnt || 0);
           return {
-            items: filtered.slice(offset, offset + limit),
-            total: filtered.length,
+            items: rows.map((a) => ({ ...a, from: a.previous, to: a.recipient })),
+            total,
             page,
             limit,
-            pages: Math.max(1, Math.ceil(filtered.length / limit)),
+            pages: Math.max(1, Math.ceil(total / limit)),
           };
         }, { readOnly: true });
         return send(200, result);
@@ -581,7 +590,7 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
           "Server-Timing",
           "app;dur=" + Math.round(Number(process.hrtime.bigint() - began) / 1e5) / 10,
         );
-        return send(200, { ...result, portalEnabled: Boolean(portal) }, { etag: snapshot.tag });
+        return send(200, { ...result, portalEnabled: Boolean(portal), capabilities: commsCapabilities(env) }, { etag: snapshot.tag });
       }
       if (req.method === "GET" && path === "/api/bootstrap") {
         const result = await db.tx(async (q) => {
@@ -702,6 +711,119 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
         }, { readOnly: true });
         return send(200, result);
       }
+      const requireBridge = () => {
+        if (!companyBridge?.isConfigured()) {
+          fail("RiskRule company bridge is not configured.", 503);
+        }
+        return companyBridge;
+      };
+      if (req.method === "GET" && path.startsWith("/api/company/")) {
+        enforceRateLimit(companyBridgeRate, "comp:" + reqIp, res, "Too many Company Platform requests. Please wait a minute.");
+        const requireOwner = async () =>
+          db.tx(async (q) => {
+            const user = await identify(q);
+            if (user.role !== "Owner") fail("You do not have permission for this action.", 403);
+            const [me] = await q("SELECT id,name,role FROM staff WHERE id=?", user.id);
+            const [syncState] = await q("SELECT * FROM company_sync_state WHERE id='default' LIMIT 1");
+            return { me, syncState: syncState || null };
+          }, { readOnly: true });
+        const { syncState } = await requireOwner();
+        const configured = Boolean(companyBridge?.isConfigured());
+        if (path === "/api/company/overview") {
+          if (!configured) {
+            const snapshots = await db.tx(async (q) => {
+              const [[uCnt], [oCnt], [txCnt]] = await Promise.all([
+                q("SELECT COUNT(*) AS cnt FROM company_user_snapshots"),
+                q("SELECT COUNT(*) AS cnt FROM company_org_snapshots"),
+                q("SELECT COUNT(*) AS cnt FROM company_transactions"),
+              ]);
+              return { users: Number(uCnt?.cnt || 0), orgs: Number(oCnt?.cnt || 0), txs: Number(txCnt?.cnt || 0) };
+            }, { readOnly: true });
+            return send(200, { configured: false, coreDbConfigured: Boolean(coreDbPool), syncState, snapshots });
+          }
+          const [bridgeHealth, stats, revenue, activity] = await Promise.all([
+            companyBridge.health(),
+            companyBridge.getStats().catch(() => null),
+            companyBridge.getRevenueSummary().catch(() => null),
+            companyBridge.getStatsActivity().catch(() => ({ activity: [] })),
+          ]);
+          return send(200, {
+            configured: true,
+            coreDbConfigured: Boolean(coreDbPool),
+            bridgeHealth,
+            syncState,
+            stats,
+            revenue,
+            activity: activity?.activity || [],
+          });
+        }
+        if (path === "/api/company/users") {
+          const params = Object.fromEntries(url.searchParams.entries());
+          if (!configured) {
+            const rows = await db.tx((q) => q("SELECT * FROM company_user_snapshots ORDER BY created_at DESC LIMIT 100"), { readOnly: true });
+            return send(200, { users: rows, total: rows.length, page: 1, limit: 100, cached: true });
+          }
+          return send(200, await companyBridge.listUsers(params));
+        }
+        if (/^\/api\/company\/users\/[^/]+$/.test(path)) {
+          const userId = decodeURIComponent(path.split("/")[4]);
+          return send(200, await requireBridge().getUserDetail(userId));
+        }
+        if (path === "/api/company/organizations") {
+          const params = Object.fromEntries(url.searchParams.entries());
+          if (!configured) {
+            const rows = await db.tx((q) => q("SELECT * FROM company_org_snapshots ORDER BY created_at DESC LIMIT 100"), { readOnly: true });
+            return send(200, { organizations: rows, total: rows.length, page: 1, pageSize: 100, cached: true });
+          }
+          return send(200, await companyBridge.listOrganizations(params));
+        }
+        if (/^\/api\/company\/organizations\/[^/]+$/.test(path)) {
+          const orgId = decodeURIComponent(path.split("/")[4]);
+          return send(200, await requireBridge().getOrganizationDetail(orgId));
+        }
+        if (path === "/api/company/affiliates") {
+          const bridge = requireBridge();
+          const params = Object.fromEntries(url.searchParams.entries());
+          const [stats, list, payouts, referrals] = await Promise.all([
+            bridge.getAffiliateStats(),
+            bridge.listAffiliates(params),
+            bridge.listAffiliatePayouts({ page: 1, limit: 25, status: params.status || "ALL" }),
+            bridge.listAffiliateReferrals({ page: 1, limit: 25 }),
+          ]);
+          return send(200, {
+            stats,
+            affiliates: list?.affiliates || [],
+            payouts: payouts?.payouts || [],
+            referrals: referrals?.referrals || [],
+          });
+        }
+        if (path === "/api/company/brokers") {
+          return send(200, await requireBridge().listBrokers());
+        }
+        if (path === "/api/company/trades") {
+          return send(200, await requireBridge().listTradesByUser(Object.fromEntries(url.searchParams.entries())));
+        }
+        if (path === "/api/company/ai-insights") {
+          return send(200, await requireBridge().listAiInsights(Object.fromEntries(url.searchParams.entries())));
+        }
+        if (path === "/api/company/audit-logs") {
+          return send(200, await requireBridge().listAuditLogs(Object.fromEntries(url.searchParams.entries())));
+        }
+        if (path === "/api/company/settings") {
+          const bridge = requireBridge();
+          const [settings, rules, strategies] = await Promise.all([
+            bridge.getSettings(),
+            bridge.listPlatformRules(),
+            bridge.listStrategies({ page: 1, limit: 50 }),
+          ]);
+          return send(200, {
+            settings: settings?.settings || [],
+            platformRules: Array.isArray(rules) ? rules : rules?.rules || [],
+            strategies: strategies?.strategies || [],
+          });
+        }
+        fail("Company endpoint not found.", 404);
+      }
       if (!["POST", "PATCH", "DELETE"].includes(req.method)) fail("Method unavailable.", 405);
       const origin = env.CRM_PUBLIC_ORIGIN || "http://" + host;
       const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
@@ -711,7 +833,7 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
         fail("Request origin denied.", 403);
       if (
         env.CRM_PUBLIC_ORIGIN &&
-        (["/api/action", "/api/attachments", "/api/logout"].includes(path) || path.startsWith('/api/oreo/')) &&
+        !["/api/login", "/api/setup", "/api/forgot-password", "/api/reset-password"].includes(path) &&
         req.headers.origin !== origin &&
         fetchSite !== "same-origin"
       )
@@ -719,9 +841,13 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
       const maxBody = path === "/api/attachments" ? 8 * 1024 * 1024 : 1024 * 1024;
       const rawBytes = req.method === "DELETE" ? Buffer.alloc(0) : await rawBody(req, maxBody);
       const input = rawBytes.length ? parseBody(rawBytes) : {};
+      if (!["/api/login", "/api/setup", "/api/forgot-password", "/api/reset-password", "/api/logout"].includes(path)) {
+        enforceRateLimit(mutationRate, "mut:" + (token ? digest(token).slice(0, 16) : reqIp), res);
+      }
       if (path === '/api/oreo/preferences' && req.method === 'PATCH') return send(200, await oreo.savePreferences(input));
       if (path === '/api/oreo/history' && req.method === 'DELETE') return send(200, await oreo.clear());
       if (path === '/api/oreo/messages' && req.method === 'POST') {
+        enforceRateLimit(aiRate, "ai:" + (token ? digest(token).slice(0, 16) : reqIp), res, "Too many AI requests. Please wait a minute.");
         const controller = new AbortController();
         res.on('close', () => controller.abort());
         const emit = (event, value) => {
@@ -760,15 +886,23 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
           );
           return raw;
         });
-        // Anti-enumeration: always return 200 ok. Only include token in explicit test harness mode.
+        // Anti-enumeration: always return 200 ok. Only include token in explicit non-production test harness mode.
         return send(
           200,
-          env.CRM_TEST_RESET_TOKEN === "1" && resetToken
+          env.NODE_ENV !== "production" && env.CRM_TEST_RESET_TOKEN === "1" && resetToken
             ? { ok: true, resetToken }
             : { ok: true },
         );
       }
       if (path === "/api/reset-password") {
+        const addr = clientAddress(req);
+        const rate = await db.tx((q) =>
+          hitPersistentRateLimit(q, "reset-confirm:" + addr, { limit: 10, windowMs: 10 * 60 * 1000 }),
+        );
+        if (!rate.allowed) {
+          res.setHeader("Retry-After", rate.retryAfter);
+          fail("Too many password reset attempts. Try again later.", 429);
+        }
         const raw = String(input.token || "").trim();
         const nextPass = String(input.password || "");
         if (!raw || nextPass.length < 12 || nextPass.length > 256)
@@ -867,6 +1001,7 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
         return send(200, { ok: true });
       }
       if (path === "/api/attachments") {
+        enforceRateLimit(uploadRate, "up:" + reqIp, res, "Upload rate limit reached. Try again in a minute.");
         const outcome = await db.tx(async (q) =>
           act(
             q,
@@ -966,9 +1101,78 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
         return send(200, { ok: true, rules });
       }
       if ((path === "/api/assistant/ask" || (path === '/api/action' && input.action === 'askRiskRule')) && req.method === "POST") {
+        enforceRateLimit(aiRate, "ai:" + (token ? digest(token).slice(0, 16) : reqIp), res, "Too many AI requests. Please wait a minute.");
         const out = await oreo.legacy(input);
         bump();
         return send(200, { ok: true, ...out });
+      }
+      if (path.startsWith("/api/company/")) {
+        enforceRateLimit(companyBridgeRate, "comp:" + reqIp, res, "Too many Company Platform requests. Please wait a minute.");
+        const actor = await db.tx(async (q) => {
+          const user = await identify(q);
+          if (user.role !== "Owner") fail("You do not have permission for this action.", 403);
+          const [me] = await q("SELECT id,name,role FROM staff WHERE id=?", user.id);
+          return me;
+        }, { readOnly: true });
+        const auditCompany = async (action, subject, from = "", to = "") => {
+          await db.tx((q) =>
+            q("INSERT INTO audit VALUES(?,?,?,?,?,?,?)", randomBytes(16).toString("hex"), action, actor.name, String(from), String(to), String(subject), now()),
+          );
+        };
+        if (path === "/api/company/sync" && req.method === "POST") {
+          const syncOut = await companySync();
+          await auditCompany("Synced RiskRule company", "Company Sync", "", `${syncOut.usersSynced}u/${syncOut.orgsSynced}o/${syncOut.paymentsSynced}p`);
+          bump();
+          return send(200, syncOut);
+        }
+        if (/^\/api\/company\/users\/[^/]+\/role$/.test(path) && req.method === "PATCH") {
+          const targetId = decodeURIComponent(path.split("/")[4]);
+          const out = await requireBridge().updateUserRole(targetId, input.role);
+          await auditCompany("Updated company user role", targetId, "", String(input.role || ""));
+          return send(200, { ok: true, user: out });
+        }
+        if (/^\/api\/company\/organizations\/[^/]+\/controls$/.test(path) && req.method === "PATCH") {
+          const orgId = decodeURIComponent(path.split("/")[4]);
+          const out = await requireBridge().updateOrganizationControls(orgId, input);
+          await auditCompany("Updated company org controls", orgId, "", JSON.stringify(input).slice(0, 120));
+          return send(200, { ok: true, ...out });
+        }
+        if (/^\/api\/company\/affiliates\/payouts\/[^/]+$/.test(path) && req.method === "PATCH") {
+          const payoutId = decodeURIComponent(path.split("/")[5]);
+          const out = await requireBridge().updateAffiliatePayoutStatus(payoutId, input.status, input.notes || "");
+          await auditCompany("Updated company affiliate payout", payoutId, "", String(input.status || ""));
+          companySync().then(() => bump()).catch(() => {});
+          return send(200, out);
+        }
+        if (path === "/api/company/affiliates/direct-payout" && req.method === "POST") {
+          const out = await requireBridge().directAffiliatePayout(input);
+          await auditCompany("Issued direct company affiliate payout", String(input.affiliateId || ""), "", `₹${input.amount || 0}`);
+          companySync().then(() => bump()).catch(() => {});
+          return send(200, out);
+        }
+        if (path === "/api/company/settings" && req.method === "PATCH") {
+          const out = await requireBridge().updateSetting(input.key, input.value);
+          await auditCompany("Updated company setting", String(input.key || ""), "", String(input.value ?? "").slice(0, 120));
+          return send(200, { ok: true, setting: out });
+        }
+        if (path === "/api/company/platform-rules" && req.method === "POST") {
+          const out = await requireBridge().createPlatformRule(input);
+          await auditCompany("Created platform rule", String(input.title || ""));
+          return send(201, { ok: true, rule: out });
+        }
+        if (/^\/api\/company\/platform-rules\/[^/]+$/.test(path) && req.method === "PATCH") {
+          const ruleId = decodeURIComponent(path.split("/")[4]);
+          const out = await requireBridge().updatePlatformRule(ruleId, input);
+          await auditCompany("Updated platform rule", ruleId);
+          return send(200, { ok: true, rule: out });
+        }
+        if (/^\/api\/company\/platform-rules\/[^/]+$/.test(path) && req.method === "DELETE") {
+          const ruleId = decodeURIComponent(path.split("/")[4]);
+          const out = await requireBridge().deletePlatformRule(ruleId);
+          await auditCompany("Deleted platform rule", ruleId);
+          return send(200, { ok: true, ...out });
+        }
+        fail("Company operation not found.", 404);
       }
       if (path !== "/api/action") fail("Unknown operation.", 404);
       if (input.action === "sync") {
@@ -1017,7 +1221,9 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
     server,
     close: async () => {
       clearInterval(timer);
+      clearInterval(companyTimer);
       events.closeAll();
+      await coreDbPool?.end().catch(() => {});
       await db.close();
     },
     db,
@@ -1025,24 +1231,22 @@ export async function makeServer({ location, env = {}, demo = false, logger = si
 }
 
 /* Starts listening and wires graceful shutdown so in-flight requests finish and the database closes cleanly. */
-export async function run(env = process.env, argv = process.argv) {
-  const demo = argv.includes("--demo");
-  const port = Number(env.PORT || (demo ? 4318 : 4317));
-  const location = demo
-    ? ":memory:"
-    : env.DATABASE_URL ||
-      env.CRM_DATABASE_FILE ||
-      fileURLToPath(new URL("./data/crm.sqlite", import.meta.url));
-  const host = demo ? "127.0.0.1" : env.HOST || "127.0.0.1";
+export async function run(env = process.env) {
+  const port = Number(env.PORT || 4317);
+  const location =
+    env.DATABASE_URL ||
+    env.CRM_DATABASE_FILE ||
+    fileURLToPath(new URL("./data/crm.sqlite", import.meta.url));
+  const host = env.HOST || "127.0.0.1";
   if (
     !["127.0.0.1", "localhost", "::1"].includes(host) &&
     !env.CRM_PUBLIC_ORIGIN?.startsWith("https://")
   )
     throw Error("Set an HTTPS CRM_PUBLIC_ORIGIN before external hosting.");
   const logger = createLogger({ level: env.CRM_LOG_LEVEL || "info" });
-  const app = await makeServer({ location, env, demo, logger });
+  const app = await makeServer({ location, env, logger });
   app.server.listen(port, host, () =>
-    console.log("RiskRule CRM running at http://" + host + ":" + port + (demo ? "/demo" : "/")),
+    console.log("RiskRule CRM running at http://" + host + ":" + port + "/"),
   );
   let stopping = false;
   const stop = (signal) => {

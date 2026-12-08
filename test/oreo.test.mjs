@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeServer } from '../server.mjs';
+import { loginAsRole, seedTestWorkspace } from './helpers/fixtures.mjs';
 import { executeTool, searchKnowledge } from '../lib/oreo/tools.mjs';
 import { validatePreferences, getPreferences } from '../lib/oreo/preferences.mjs';
 import { AnimationMachine } from '../public/oreo/animation-machine.mjs';
@@ -41,11 +42,10 @@ test('provider failures are sanitized; rate limits retry only within the bounded
  await assert.rejects(converse({env,messages:[],tools:[],signal:controller.signal,fetchImpl:async()=>{called=true;}}),/Cancelled/);assert.equal(called,false);
 });
 test('Oreo API isolates roles/preferences/history, denies injection and persists across requests',async t=>{
- const app=await makeServer({location:':memory:',demo:true,env:{}});await new Promise(r=>app.server.listen(0,'127.0.0.1',r));
+ const app=await makeServer({location:':memory:',env:{}});await seedTestWorkspace(app.db);await new Promise(r=>app.server.listen(0,'127.0.0.1',r));
  const base='http://127.0.0.1:'+app.server.address().port;
  t.after(async()=>{app.server.closeAllConnections();await new Promise(r=>app.server.close(r));await app.close();});
- const cookie=async role=>(await fetch(base+'/demo?as='+role,{redirect:'manual'})).headers.get('set-cookie').split(';')[0];
- const employee=await cookie('employee'),owner=await cookie('owner'),hr=await cookie('hr');
+ const employee=await loginAsRole(base,'employee'),owner=await loginAsRole(base,'owner'),hr=await loginAsRole(base,'hr');
  const req=(path,c,method='GET',body)=>fetch(base+'/api/oreo/'+path,{method,headers:{cookie:c||'',origin:base,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
  assert.equal((await req('preferences')).status,401);
  const p=await(await req('preferences',employee)).json();assert.equal(p.preferences.name,'Oreo');
@@ -94,12 +94,13 @@ test('provider stream validates completion, fragmented tool arguments and usage 
 test('preferences survive a real SQLite close and restart',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'oreo-persistence-'));
  const location=join(dir,'crm.sqlite');
- let app=await makeServer({location:':memory:',demo:true,env:{}});
+ let app=await makeServer({location:':memory:',env:{}});
+ await seedTestWorkspace(app.db);
  const start=async()=>{await new Promise(r=>app.server.listen(0,'127.0.0.1',r));return 'http://127.0.0.1:'+app.server.address().port;};
  const stop=async()=>{app.server.closeAllConnections();await new Promise(r=>app.server.close(r));await app.close();};
  try{
   let base=await start();
-  const cookie=(await fetch(base+'/demo?as=employee',{redirect:'manual'})).headers.get('set-cookie').split(';')[0];
+  const cookie=await loginAsRole(base,'employee');
   const state=await(await fetch(base+'/api/state',{headers:{cookie}})).json();
   const saved=await fetch(base+'/api/oreo/preferences',{method:'PATCH',headers:{cookie,origin:base,'Content-Type':'application/json'},body:JSON.stringify({version:0,preferences:{name:'Persistent Oreo',focus:true}})});
   assert.equal(saved.status,200);await app.db.backup(location);await stop();

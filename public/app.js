@@ -21,9 +21,11 @@ import {
   bulkLeadIds,
   ticketNoteMode,
   assistantTicketId,
+  companyTab,
+  companyState,
   set,
 } from "./core/state.mjs";
-import { api, forgetState, command, uploadAttachment } from "./core/api.mjs";
+import { api, apiRequest, forgetState, command, uploadAttachment } from "./core/api.mjs";
 import { hooks } from "./core/hooks.mjs";
 import { takeBootState, bootFinished, applyTheme } from "./core/boot.mjs";
 import { toast, showDialog, clearSubmit, submitHandler, download } from "./core/dialog.mjs";
@@ -52,14 +54,14 @@ import { safe as h, permissions, dayKey, filterLeads } from "./lib/ui-model.mjs"
 import { buildCustomerIndex, permanentTicketId } from "./lib/identity.mjs";
 import { pageIntro, navIcon, PAGE_ROWS } from "./lib/constants.mjs";
 import { icon } from "./lib/icons.mjs";
-import { btn, empty, inputField, checkField, skeletonShell } from "./lib/html.mjs";
+import { clearSensitiveStores } from "./core/frontend-services.mjs";
+import { btn, empty, inputField, skeletonShell } from "./lib/html.mjs";
 import { availabilityDot, initials } from "./lib/format.mjs";
 import { views, operations } from "./views/registry.mjs";
 import { dialogActions } from "./dialogs/registry.mjs";
 import { notifications } from "./views/overview.mjs";
 import { sortLeads } from "./views/leads.mjs";
 import { personalNotesDrawer } from "./views/notes-drawer.mjs";
-import { landingPageView, workspaceSelectorView } from "./views/landing.mjs";
 
 const compact = () => window.matchMedia("(max-width: 1199px)").matches;
 
@@ -113,6 +115,29 @@ async function refresh(early = null) {
     const el = root.querySelector(".ticket-thread");
     if (el) el.scrollTop = scrollThread;
   }
+}
+async function loadCompanyTab(tab = companyTab) {
+  if (!isOwner()) return;
+  const endpoint =
+    tab === "users"
+      ? "company/users"
+      : tab === "orgs"
+        ? "company/organizations"
+        : tab === "affiliates"
+          ? "company/affiliates"
+          : tab === "brokers"
+            ? "company/brokers"
+            : tab === "settings"
+              ? "company/settings"
+              : "company/overview";
+  set({ companyState: { loading: true, error: "" } });
+  try {
+    const res = await apiRequest(endpoint);
+    set({ companyState: { loading: false, error: "", [tab]: res } });
+  } catch (err) {
+    set({ companyState: { loading: false, error: err.message } });
+  }
+  render();
 }
 function showSkeleton() {
   root.setAttribute("aria-busy", "true");
@@ -572,32 +597,12 @@ function redraw(focusId = "") {
   window.dispatchEvent(new CustomEvent('crm:rendered', { detail: { page: current } }));
 }
 
-/* ---------- Unauthenticated Entry: Landing, Dev Selector & Sign-in ---------- */
-function unauthenticatedScreen(screen = "landing") {
-  window.dispatchEvent(new CustomEvent('crm:identity', { detail: null }));
-  stopEvents();
-  forgetState();
-  set({ data: null, permission: null, selected: "", entryScreen: screen });
-  bootFinished();
-  root.setAttribute("aria-busy", "false");
-  const dark = document.documentElement.dataset.theme === "dark";
-  if (screen === "selector" && demoMode) {
-    document.title = "Select Workspace · RiskRule CRM";
-    root.innerHTML = workspaceSelectorView({ dark });
-    return;
-  }
-  if (screen === "landing") {
-    document.title = "RiskRule CRM · Customer Support & Team Operations";
-    root.innerHTML = landingPageView({ dark, demoMode });
-    return;
-  }
-  signInScreen(setup);
-}
-
+/* ---------- Unauthenticated Entry: Clean Sign-in & First-Run Setup ---------- */
 function signInScreen(isSetup) {
   window.dispatchEvent(new CustomEvent('crm:identity', { detail: null }));
   stopEvents();
   forgetState();
+  clearSensitiveStores();
   set({ data: null, permission: null, selected: "", setup: isSetup, entryScreen: "login" });
   bootFinished();
   root.setAttribute("aria-busy", "false");
@@ -632,18 +637,9 @@ function signInScreen(isSetup) {
         : 'required autocomplete="current-password"',
       isSetup ? "Use at least 12 characters." : "",
     ) +
-    (isSetup
-      ? checkField("Include sample traders, plans and billing desks", "demo", false, true)
-      : "") +
     '<div class="form-error" role="alert"></div><button class="btn primary" type="submit">' +
     (isSetup ? "Launch workspace" : "Sign in") +
     "</button>" +
-    (!isSetup
-      ? '<div class="actions">' +
-        (demoMode ? btn("Dev Role Selector", "enterWorkspace", "", "ghost") : "") +
-        btn("Back to Landing", "backToLanding", "", "ghost") +
-        "</div>"
-      : "") +
     '<div class="login-foot">Connected workspace for <strong>riskrule.in</strong></div></form></main>';
   root.querySelector("input")?.focus();
 }
@@ -657,9 +653,8 @@ async function start() {
       if (error.status !== 401) throw error;
     }
     const info = await api("setup");
-    set({ setup: Boolean(info.required), demoMode: Boolean(info.demoMode) });
-    if (info.required) signInScreen(true);
-    else unauthenticatedScreen("landing");
+    set({ setup: Boolean(info.required) });
+    signInScreen(Boolean(info.required));
   } catch (error) {
     bootFinished();
     root.setAttribute("aria-busy", "false");
@@ -777,8 +772,6 @@ const appActions = {
     applyTheme(next);
     if (data) {
       render();
-    } else if (entryScreen === "landing" || entryScreen === "selector") {
-      unauthenticatedScreen(entryScreen);
     } else {
       const btnNode = root.querySelector(".login-theme-btn");
       if (btnNode) {
@@ -789,15 +782,8 @@ const appActions = {
       }
     }
   },
-  enterWorkspace() {
-    if (demoMode) unauthenticatedScreen("selector");
-    else signInScreen(setup);
-  },
   openLoginForm() {
     signInScreen(setup);
-  },
-  backToLanding() {
-    unauthenticatedScreen("landing");
   },
   alerts: () => showDialog("Notifications", notifications()),
   shortcuts: () =>
@@ -809,6 +795,7 @@ const appActions = {
     ),
   async logout() {
     await api("logout", {});
+    clearSensitiveStores();
     signInScreen(false);
     toast("You signed out.", "info");
   },
@@ -951,6 +938,54 @@ const appActions = {
   ownerAnalyticsTab(tab) {
     set({ ownerAnalyticsTab: tab });
     redraw();
+    if (tab === "company") loadCompanyTab(companyTab);
+  },
+  companyTab(tab) {
+    set({ companyTab: tab });
+    redraw();
+    loadCompanyTab(tab);
+  },
+  async companyRefresh() {
+    await loadCompanyTab(companyTab);
+    toast("Refreshed RiskRule company view.", "info");
+  },
+  async companySyncNow() {
+    try {
+      const res = await apiRequest("company/sync", { method: "POST", body: {} });
+      await refresh();
+      await loadCompanyTab(companyTab);
+      toast(`Synced ${res.usersSynced} users, ${res.orgsSynced} orgs, ${res.paymentsSynced} payments.`);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  },
+  async companyOrgToggle(key) {
+    const [orgId, nextStatus] = String(key || "").split("|");
+    if (!orgId || !nextStatus) return;
+    await apiRequest(`company/organizations/${encodeURIComponent(orgId)}/controls`, {
+      method: "PATCH",
+      body: { status: nextStatus },
+    });
+    await loadCompanyTab("orgs");
+    toast(`Organization status updated to ${nextStatus}.`);
+  },
+  async companyPayoutStatus(key) {
+    const [payoutId, status] = String(key || "").split("|");
+    if (!payoutId || !status) return;
+    await apiRequest(`company/affiliates/payouts/${encodeURIComponent(payoutId)}`, {
+      method: "PATCH",
+      body: { status },
+    });
+    await loadCompanyTab("affiliates");
+    toast(`Affiliate payout marked ${status}.`);
+  },
+  async companyRuleDelete(ruleId) {
+    if (!ruleId) return;
+    await apiRequest(`company/platform-rules/${encodeURIComponent(ruleId)}`, {
+      method: "DELETE",
+    });
+    await loadCompanyTab("settings");
+    toast("Platform rule deleted.");
   },
   ownerTeamTab(tab) {
     set({ ownerTeamTab: tab });
@@ -1572,6 +1607,19 @@ root.addEventListener("change", async (event) => {
     } catch (error) {
       toast(error.message, "error");
     }
+  } else if (event.target.matches('select[data-company-user-role]')) {
+    const userId = event.target.dataset.companyUserRole;
+    const role = event.target.value;
+    try {
+      await apiRequest(`company/users/${encodeURIComponent(userId)}/role`, {
+        method: "PATCH",
+        body: { role },
+      });
+      await loadCompanyTab("users");
+      toast(`Company user role updated to ${role}.`);
+    } catch (error) {
+      toast(error.message, "error");
+    }
   } else if (event.target.matches('input[type="file"][data-upload-kind]')) {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -1699,6 +1747,43 @@ document.addEventListener("submit", async (event) => {
       else toast(error.message, "error");
     } finally {
       form.dataset.busy = "false";
+    }
+    return;
+  }
+  if (form.id === "company-setting-form") {
+    event.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    try {
+      await apiRequest("company/settings", {
+        method: "PATCH",
+        body: { key: f.key, value: f.value },
+      });
+      await loadCompanyTab("settings");
+      toast("Company system setting saved.");
+    } catch (error) {
+      toast(error.message, "error");
+    }
+    return;
+  }
+  if (form.id === "company-platform-rule-form") {
+    event.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    try {
+      await apiRequest("company/platform-rules", {
+        method: "POST",
+        body: {
+          title: f.title,
+          category: f.category,
+          categoryLabel: f.categoryLabel,
+          badge: f.badge,
+          description: f.description,
+        },
+      });
+      form.reset();
+      await loadCompanyTab("settings");
+      toast("Platform rule created.");
+    } catch (error) {
+      toast(error.message, "error");
     }
     return;
   }
@@ -1892,7 +1977,7 @@ document.addEventListener("submit", async (event) => {
   }
   try {
     if (form.id === "auth") {
-      await api(setup ? "setup" : "login", setup ? { ...fields, demo: fields.demo === "on" } : fields);
+      await api(setup ? "setup" : "login", fields);
       showSkeleton();
       try {
         await refresh();

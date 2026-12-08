@@ -22,7 +22,7 @@ import { icon } from "../lib/icons.mjs";
 
 const SUPPORT_PROMPTS = [
   "How do I synchronize my broker account with RiskRule?",
-  "Help me diagnose Ticket #001 broker synchronization issue",
+  "Help me diagnose a broker synchronization ticket",
   "How should I handle a Razorpay UPI payment deducted without plan activation?",
   "Why is Lunar AI not generating trade reviews for a customer?",
   "Can support unlock a customer's Daily Max Loss lockout?",

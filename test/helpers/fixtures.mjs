@@ -1,26 +1,78 @@
-import { randomBytes } from "node:crypto";
-import { act, bootstrap } from "../crm.mjs";
+import { randomUUID } from "node:crypto";
+import { act, bootstrap } from "../../crm.mjs";
 
-/* Seeds a throwaway RiskRule CRM workspace with sample stock-market traders,
-   plans, customer support tickets, team conversations, and announcements. Returns the owner's id. */
-export async function seedDemo(db) {
+export const TEST_PASSWORD = "Fixture-Strong-Password-2026!";
+
+export const TEST_ACCOUNTS = {
+  owner: "owner@riskrule.test",
+  employee: "priya@riskrule.test",
+  hr: "neha.hr@riskrule.test",
+  manager: "vikram.mgr@riskrule.test",
+};
+
+export async function loginAsRole(baseUrl, role = "owner") {
+  const key = role && TEST_ACCOUNTS[role] ? role : "owner";
+  const res = await fetch(`${baseUrl}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: baseUrl },
+    body: JSON.stringify({ email: TEST_ACCOUNTS[key], password: TEST_PASSWORD }),
+    redirect: "manual",
+  });
+  if (!res.ok) {
+    throw new Error(`Test login failed for ${key}: ${res.status} ${await res.text()}`);
+  }
+  const setCookie = res.headers.get("set-cookie") || "";
+  return setCookie.split(";")[0];
+}
+
+/* Seeds an isolated in-memory test workspace for automated tests and E2E only. */
+export async function seedTestWorkspace(db) {
   const ownerId = await db.tx((q) =>
     bootstrap(q, {
       name: "Workspace Owner",
-      email: "owner@riskrule.test",
-      password: randomBytes(32).toString("hex"),
-      demo: true,
+      email: TEST_ACCOUNTS.owner,
+      password: TEST_PASSWORD,
     }),
   );
   await db.tx(async (q) => {
+    const plans = [
+      ["RR-PRO-M", "RiskRule Pro Monthly", 999, "unlimited", null],
+      ["RR-PRO-Y", "RiskRule Pro Annual", 8999, "unlimited", null],
+      ["RR-FLOW-Y", "Flow Intelligence + Lunar AI Annual", 14999, "unlimited", null],
+      ["RR-PROP-10", "Prop Firm Desk · 10 Seats", 49999, "limited", 10],
+    ];
+    const sampleTraders = [
+      ["Aarav Mehta", "aarav.mehta@example.test", "riskrule.in", "Intraday NIFTY & BANKNIFTY options · Dhan", false],
+      ["Naina Rao", "naina.rao@example.test", "Referral (/r/)", "Swing & positional equities · Angel One", false],
+      ["Kabir Das", "kabir.das@example.test", "WhatsApp", "Funded prop desk evaluation · Delta Exchange & Dhan", false],
+      ["Mira Kapoor", "mira.kapoor@example.test", "Direct", "High-volume options desk · Lunar AI & Flow Intelligence", true],
+    ];
+    for (const [i, [code, name, amount, planType, seatLimit]] of plans.entries()) {
+      const plotId = randomUUID();
+      await q(
+        "INSERT INTO plots(id,code,name,price,plan_type,seat_limit) VALUES(?,?,?,?,?,?)",
+        plotId, code, name, amount, planType, seatLimit,
+      );
+      const [traderName, traderEmail, source, interest, isPrivate] = sampleTraders[i];
+      await act(q, ownerId, {
+        action: "createLead",
+        name: traderName,
+        email: traderEmail,
+        plotId,
+        source,
+        interest,
+        private: isPrivate,
+      });
+    }
+
     const [a, b, cEmp, hrUser, mgrUser] = await Promise.all([
       act(q, ownerId, {
         action: "staff",
         name: "Priya Shah",
-        email: "priya@riskrule.test",
+        email: TEST_ACCOUNTS.employee,
         role: "Employee",
         team: "Sales",
-        password: randomBytes(32).toString("hex"),
+        password: TEST_PASSWORD,
       }),
       act(q, ownerId, {
         action: "staff",
@@ -28,7 +80,7 @@ export async function seedDemo(db) {
         email: "rahul@riskrule.test",
         role: "Employee",
         team: "Sales",
-        password: randomBytes(32).toString("hex"),
+        password: TEST_PASSWORD,
       }),
       act(q, ownerId, {
         action: "staff",
@@ -36,25 +88,25 @@ export async function seedDemo(db) {
         email: "tarun@riskrule.test",
         role: "Employee",
         team: "Sales",
-        password: randomBytes(32).toString("hex"),
+        password: TEST_PASSWORD,
       }),
       act(q, ownerId, {
         action: "staff",
         name: "Neha Verma",
-        email: "neha.hr@riskrule.test",
+        email: TEST_ACCOUNTS.hr,
         role: "HR",
         team: "People & Ops",
         grants: ["assign", "staff"],
-        password: randomBytes(32).toString("hex"),
+        password: TEST_PASSWORD,
       }),
       act(q, ownerId, {
         action: "staff",
         name: "Vikram Nair",
-        email: "vikram.mgr@riskrule.test",
+        email: TEST_ACCOUNTS.manager,
         role: "Manager",
         team: "Sales",
         grants: ["approve"],
-        password: randomBytes(32).toString("hex"),
+        password: TEST_PASSWORD,
       }),
     ]);
 

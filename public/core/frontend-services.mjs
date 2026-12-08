@@ -1,29 +1,44 @@
-/* Isolated Frontend Service Contracts & Dev-Only Storage Adapters.
-   Clearly separates live backend APIs from frontend-only preview contracts whose persistence
-   is explicitly deferred to the upcoming Backend Architecture Phase:
+/* Isolated Frontend Service Contracts (In-Memory Ephemeral Stores — Zero Sensitive localStorage Persistence).
    1. Personal Quick Notes (author-private, undo/redo, trash recovery, pin, entity linking)
    2. Confidential Complaints (Employee -> HR/Owner private channel, separated from general chat)
    3. Future Intelligent AI Lead Assignment Policy (contract & dry-run allocation preview) */
 
 const memoryFallback = new Map();
+const SENSITIVE_STORAGE_PREFIXES = [
+  "riskrule_personal_notes_v1_",
+  "riskrule_confidential_complaints_v1",
+  "riskrule_ai_assignment_contract_v1",
+];
+
+function purgeLegacyLocalStorage() {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const keysToDelete = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && SENSITIVE_STORAGE_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+        keysToDelete.push(k);
+      }
+    }
+    for (const k of keysToDelete) localStorage.removeItem(k);
+  } catch {}
+}
+
+purgeLegacyLocalStorage();
+
+export function clearSensitiveStores() {
+  memoryFallback.clear();
+  undoStacks.clear();
+  noteIdMap.clear();
+  purgeLegacyLocalStorage();
+}
 
 function readStore(key, fallback) {
-  try {
-    if (typeof localStorage !== "undefined") {
-      const raw = localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : fallback;
-    }
-  } catch {}
   return memoryFallback.has(key) ? memoryFallback.get(key) : fallback;
 }
 
 function writeStore(key, value) {
   memoryFallback.set(key, value);
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(key, JSON.stringify(value));
-    }
-  } catch {}
 }
 
 function uid(prefix) {
@@ -41,8 +56,13 @@ async function apiReq(url, method = "GET", body = null) {
   };
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(url, opts);
-  if (!res.ok) return null;
-  return res.json();
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    const err = new Error(json?.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return json;
 }
 
 /* ==================== 1. PERSONAL QUICK NOTES ==================== */
@@ -59,14 +79,16 @@ export const notesService = {
 
   async hydrate(userId, onUpdate) {
     if (!isBrowser || !userId) return;
-    const [activeRes, trashRes] = await Promise.all([
-      apiReq("/api/personal-notes"),
-      apiReq("/api/personal-notes?deleted=1"),
-    ]);
-    if (!activeRes && !trashRes) return;
-    const merged = [...(activeRes?.items || []), ...(trashRes?.items || [])];
-    writeStore(notesKey(userId), merged);
-    if (typeof onUpdate === "function") onUpdate();
+    try {
+      const [activeRes, trashRes] = await Promise.all([
+        apiReq("/api/personal-notes"),
+        apiReq("/api/personal-notes?deleted=1"),
+      ]);
+      if (!activeRes && !trashRes) return;
+      const merged = [...(activeRes?.items || []), ...(trashRes?.items || [])];
+      writeStore(notesKey(userId), merged);
+      if (typeof onUpdate === "function") onUpdate();
+    } catch {}
   },
 
   list(userId, { includeDeleted = false, query = "" } = {}) {
@@ -236,10 +258,12 @@ export const complaintsService = {
 
   async hydrate(onUpdate) {
     if (!isBrowser) return;
-    const res = await apiReq("/api/complaints");
-    if (!res?.items) return;
-    writeStore(COMPLAINTS_KEY, res.items.map((c) => ({ ...c, recipient: c.recipientScope || c.recipient })));
-    if (typeof onUpdate === "function") onUpdate();
+    try {
+      const res = await apiReq("/api/complaints");
+      if (!res?.items) return;
+      writeStore(COMPLAINTS_KEY, res.items.map((c) => ({ ...c, recipient: c.recipientScope || c.recipient })));
+      if (typeof onUpdate === "function") onUpdate();
+    } catch {}
   },
 
   listForUser(user) {
@@ -336,21 +360,23 @@ export const aiAssignmentContract = {
 
   async hydrate(onUpdate) {
     if (!isBrowser) return;
-    const res = await apiReq("/api/hr/lead-assignment-rules");
-    if (!res) return;
-    const cur = this.getConfig();
-    writeStore(AI_ASSIGN_KEY, {
-      ...cur,
-      enabledInFutureBackend: Boolean(res.enabled),
-      mode: res.mode === "round_robin" ? "future_auto" : cur.mode,
-      maxActiveLeadsPerEmployee: Number(res.maxActivePerEmployee || cur.maxActiveLeadsPerEmployee),
-      factors: {
-        ...cur.factors,
-        availability: Boolean(res.respectAvailability),
-        customerContinuity: Boolean(res.preferCustomerContinuity),
-      },
-    });
-    if (typeof onUpdate === "function") onUpdate();
+    try {
+      const res = await apiReq("/api/hr/lead-assignment-rules");
+      if (!res) return;
+      const cur = this.getConfig();
+      writeStore(AI_ASSIGN_KEY, {
+        ...cur,
+        enabledInFutureBackend: Boolean(res.enabled),
+        mode: res.mode === "round_robin" ? "future_auto" : cur.mode,
+        maxActiveLeadsPerEmployee: Number(res.maxActivePerEmployee || cur.maxActiveLeadsPerEmployee),
+        factors: {
+          ...cur.factors,
+          availability: Boolean(res.respectAvailability),
+          customerContinuity: Boolean(res.preferCustomerContinuity),
+        },
+      });
+      if (typeof onUpdate === "function") onUpdate();
+    } catch {}
   },
 
   getConfig() {

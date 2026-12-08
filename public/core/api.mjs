@@ -73,6 +73,38 @@ export async function api(path, body, { conditional = false, early = null } = {}
   }
 }
 
+export async function apiRequest(path, { method = "GET", body = undefined } = {}) {
+  hooks.loading(+1);
+  try {
+    const controller = new AbortController();
+    const timer = method === "GET" ? setTimeout(() => controller.abort(), READ_TIMEOUT_MS) : null;
+    let response;
+    try {
+      response = await fetch("/api/" + path, {
+        method,
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: method === "GET" ? controller.signal : undefined,
+        headers: body !== undefined ? { "Content-Type": "application/json" } : {},
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      throw offline();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const e = new Error(result.error || result.message || "Request failed. Please try again.");
+      e.status = response.status;
+      throw e;
+    }
+    return result;
+  } finally {
+    hooks.loading(-1);
+  }
+}
+
 export async function command(action, fields) {
   const result=await api("action", { action, ...fields });
   if(action==='taskStatus'&&result.taskCompleted===true)window.dispatchEvent(new CustomEvent('crm:task-completed',{detail:{id:fields.id}}));

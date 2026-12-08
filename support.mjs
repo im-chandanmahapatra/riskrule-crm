@@ -478,14 +478,14 @@ export async function changeSupport(q, me, users, x, log, ctx = {}) {
       } else if (ownerKind === "document") {
         requireAccess(["Owner", "HR"].includes(me.role));
       }
-      const savedFile = ctx.uploads.save({
+      const savedFile = await ctx.uploads.save({
         filename: x.filename,
         mimeType: x.mimeType,
         base64: x.base64,
       });
       const id = randomUUID();
       await q(
-        "INSERT INTO attachments(id,owner_kind,owner_id,filename,mime_type,size_bytes,storage_key,uploaded_by,uploader_name,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO attachments(id,owner_kind,owner_id,filename,mime_type,size_bytes,storage_key,uploaded_by,uploader_name,created_at,storage_provider) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         id,
         ownerKind,
         ownerId,
@@ -496,6 +496,7 @@ export async function changeSupport(q, me, users, x, log, ctx = {}) {
         me.id,
         me.name,
         now(),
+        savedFile.storageProvider || "local",
       );
       await log(q, me, "Uploaded attachment", savedFile.filename, ownerKind, ownerId);
       return { id, filename: savedFile.filename, sizeBytes: savedFile.sizeBytes };

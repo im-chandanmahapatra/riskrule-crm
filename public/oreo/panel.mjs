@@ -556,25 +556,6 @@ export async function mountCompanion(user) {
   host.oreoMetrics = () => runtime?.metrics() || { mode: 'fallback' };
   if (!config.capabilities?.voice) settings.querySelector('[name=voice]').closest('label').hidden = true;
 
-  const previews = document.createElement('div');
-  previews.className = 'oreo-quick';
-  for (const name of ['wave', 'nod', 'thinking', 'happy', 'concerned', 'surprised', 'celebrate', 'point']) {
-    const b = document.createElement('button');
-    b.textContent = name;
-    listen(b, 'click', () => runtime?.gesture(name, true));
-    previews.append(b);
-  }
-  if (config.capabilities?.preview) {
-    settings.append(previews);
-    const link = document.createElement('a');
-    link.href = '/oreo/preview.html';
-    link.target = '_blank';
-    link.rel = 'noopener';
-    link.textContent = 'Open Nova Character Lab';
-    link.className = 'oreo-studio-link';
-    settings.append(link);
-  }
-
   document.body.append(host);
   apply();
 

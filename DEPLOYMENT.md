@@ -65,11 +65,15 @@ Both `POST /webhooks/support` and `POST /webhooks/riskrule` require:
 - Header `X-RiskRule-Event-Id: <unique_event_id>` for replay-safe idempotency (duplicates return `200 { ok: true, duplicate: true }`).
 
 Supported `POST /webhooks/riskrule` events:
-- `user.registered` — creates/updates trader lead in `Lead Queue`.
-- `subscription.activated` — updates trader plan tier, expiry, and records confirmed revenue.
-- `subscription.cancelled` — records cancellation status and churn reason.
-- `payment.captured` — records Razorpay order/payment references.
+- `user.signed_up` / `user.registered` — creates/updates permanent `RR-C-XXXX` customer & trader lead in `Lead Queue`.
+- `broker.connected` / `broker.disconnected` — updates connected broker metadata and activity timeline.
 - `broker.sync_failed` — auto-creates a `High`-priority `Broker Synchronization` support ticket (`#001`+) and assigns it to an available support employee.
+- `payment.captured` / `subscription.activated` — updates trader plan tier, expiry, and records idempotent revenue in `company_transactions`.
+- `subscription.cancelled` / `subscription.expired` — records cancellation/expiry status and timeline note.
+- `org.created` / `org.payment_captured` — records B2B organization onboarding and payment revenue.
+
+### RiskRule_company Control-Plane Bridge (Zero-Edit Sync)
+Set `RISKRULE_API_URL`, `RISKRULE_ADMIN_EMAIL`, and `RISKRULE_ADMIN_PASSWORD` (plus optional read-only `RISKRULE_CORE_DATABASE_URL`) so the Owner can manage `RiskRule_company` users, organizations, affiliate payouts, brokers, platform rules, and system settings live from **Business Analytics → Company Platform**.
 
 All deliveries (processed and failed) are audited in `webhook_deliveries` and visible to the Owner under **System Settings → Integrations & Webhook Health**.
 
