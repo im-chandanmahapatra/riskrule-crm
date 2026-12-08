@@ -1,16 +1,18 @@
 import { safe as h } from "../lib/ui-model.mjs";
-import { accessiblePages, openLeads, queue } from "../core/state-selectors.mjs";
-import { chartMode, data, permission } from "../core/state.mjs";
-import { badge, date, dueState, initials, moment } from "../lib/format.mjs";
-import { empty, row, table } from "../lib/html.mjs";
+import { isEmployee, isHr, isOwner, openLeads } from "../core/state-selectors.mjs";
+import { employeeOverview } from "./employee.mjs";
+import { hrOverview } from "./hr.mjs";
+import { managerOverview } from "./manager.mjs";
+import { ownerExecutiveOverview } from "./owner.mjs";
+import { chartMode, data } from "../core/state.mjs";
+import { empty } from "../lib/html.mjs";
 import { icon } from "../lib/icons.mjs";
 import { dayKey, leadBreakdown } from "../lib/ui-model.mjs";
-import { routeLink } from "./shared.mjs";
 
 export function visibleMetrics() {
   const active = openLeads();
   return [
-    ["Active leads", active.length, "clients", "Clients"],
+    ["Active traders", active.length, "clients", "Traders"],
     [
       "Follow-ups due",
       active.filter((l) => l.due && l.due.slice(0, 10) <= dayKey()).length,
@@ -18,16 +20,16 @@ export function visibleMetrics() {
       "Follow-ups",
     ],
     [
-      "Site visits",
-      active.filter((l) => l.stage === "Visit scheduled").length,
+      "Demos scheduled",
+      active.filter((l) => l.stage === "Demo scheduled").length,
       "pin",
-      "Clients",
+      "Traders",
     ],
     [
-      "Pending reservations",
+      "Pending approvals",
       data.reservations.filter((r) => r.status === "Pending").length,
       "deal",
-      "Land Deals",
+      "Subscriptions",
     ],
   ];
 }
@@ -46,12 +48,12 @@ export function metrics() {
 }
 
 export const chartColours = [
-  "#94390c",
-  "#c9923f",
-  "#556117",
-  "#d07a4a",
-  "#a3a25a",
-  "#7a6a5a",
+  "#059669",
+  "#0284c7",
+  "#6366f1",
+  "#d97706",
+  "#0d9488",
+  "#64748b",
 ];
 
 export function distribution() {
@@ -89,7 +91,7 @@ export function distribution() {
     )
     .join("");
   return (
-    '<section class="panel distribution"><div class="section-head"><h2>Lead distribution</h2><div class="switcher" role="group" aria-label="Group leads by">' +
+    '<section class="panel distribution"><div class="section-head"><h2>Trader distribution</h2><div class="switcher" role="group" aria-label="Group traders by">' +
     ["source", "stage"]
       .map(
         (field) =>
@@ -102,130 +104,40 @@ export function distribution() {
           "</button>",
       )
       .join("") +
-    '</div></div><div class="chart-body"><div class="donut"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="46" stroke-width="14" stroke="#efe6d8" fill="none"/><g transform="rotate(-90 60 60)">' +
+    '</div></div><div class="chart-body"><div class="donut"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="46" stroke-width="14" stroke="var(--line)" fill="none"/><g transform="rotate(-90 60 60)">' +
     arcs +
     "</g></svg><div><strong>" +
     total +
-    "</strong><small>Total leads</small></div></div>" +
+    "</strong><small>Total traders</small></div></div>" +
     (total
-      ? '<ul class="legend" aria-label="Lead counts by ' +
+      ? '<ul class="legend" aria-label="Trader counts by ' +
         chartMode +
         '">' +
         legend +
         "</ul>"
-      : empty("Add a client to see the breakdown.")) +
+      : empty("Add a trader to see the breakdown.")) +
     "</div></section>"
   );
 }
 
 export function overview() {
-  const due = openLeads()
-    .filter((l) => l.nextAction)
-    .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"))
-    .slice(0, 5);
-  const overdue = openLeads().filter(
-    (l) => l.due && l.due.slice(0, 10) < dayKey(),
-  ).length;
-  const banner = overdue
-    ? `<div class="banner" role="status">${icon("alert")}<div><strong>${overdue} overdue follow-up${overdue === 1 ? "" : "s"}</strong><p>These clients were due for contact before today.</p></div><a class="btn" href="#Follow-ups">Review</a></div>`
-    : "";
-  const agenda = due
-    .map(
-      (l, i) =>
-        '<button class="agenda-row" data-op="open" data-id="' +
-        h(l.id) +
-        '"><span class="initial-chip tone-' +
-        (i % 6) +
-        '">' +
-        h(initials(l.name)) +
-        "</span><span><strong>" +
-        h(l.name) +
-        "</strong><small>" +
-        h(l.nextAction) +
-        "</small></span>" +
-        badge(dueState(l.due) === "Upcoming" ? date(l.due) : dueState(l.due)) +
-        "</button>",
-    )
-    .join("");
-  return (
-    banner +
-    metrics() +
-    '<div class="overview-grid">' +
-    distribution() +
-    '<section class="panel agenda"><div class="section-head"><h2>Upcoming follow-ups</h2>' +
-    routeLink("Follow-ups", "View all") +
-    "</div>" +
-    (agenda || empty("Logged next actions appear here.", "Nothing scheduled")) +
-    "</section></div>" +
-    dailyWork() +
-    '<section class="panel notification-panel"><div class="section-head"><h2>Notifications</h2><small>' +
-    data.notifications.length +
-    "</small></div>" +
-    notifications() +
-    "</section>" +
-    (permission.owner ? auditView() : "")
-  );
-}
-
-export function dailyWork() {
-  const allowed = accessiblePages();
-  const entries = [
-    [
-      "Tasks",
-      data.tasks.filter((t) => t.status !== "Done").length + " open tasks",
-      "log",
-    ],
-    [
-      "Lead Queue",
-      queue().length + " waiting for assignment",
-      "queue",
-    ],
-    [
-      "Land Deals",
-      data.reservations.filter((r) => r.status === "Pending").length +
-        " requests pending",
-      "deal",
-    ],
-  ];
-  if (permission.owner || permission.manager)
-    entries.push([
-      "Rentals",
-      data.dues.filter((d) => d.balance > 0 && d.due <= dayKey()).length +
-        " rent instalments due",
-      "key",
-    ]);
-  if (permission.staff && data.users.length === 1)
-    entries.push(["Team", "Set up staff access", "team"]);
-  if (permission.owner && !data.plots.length)
-    entries.push(["Plot Inventory", "Add your first plot", "plot"]);
-  return (
-    '<section class="panel daily-work"><h2>Daily work</h2><div class="work-links">' +
-    entries
-      .filter(([page]) => allowed.includes(page))
-      .map(
-        ([page, status, i]) =>
-          '<a href="#' +
-          encodeURIComponent(page) +
-          '">' +
-          icon(i) +
-          "<span><strong>" +
-          h(page) +
-          "</strong><small>" +
-          h(status) +
-          "</small></span>" +
-          icon("arrow") +
-          "</a>",
-      )
-      .join("") +
-    "</div></section>"
-  );
+  if (isEmployee()) return employeeOverview();
+  if (isHr()) return hrOverview();
+  if (isOwner()) return ownerExecutiveOverview(notifications());
+  return managerOverview(notifications());
 }
 
 export function notifications() {
   return data.notifications.length
     ? '<div class="list">' +
         data.notifications
-          .map((n) => `<div class="row">${icon("bell")}<span>${h(n.message)}</span></div>`)
+          .map((n) => {
+            if (n.kind === "lead" && n.leadId)
+              return `<button type="button" class="row notification-link" data-op="open" data-id="${h(n.leadId)}">${icon("bell")}<span>${h(n.message)}</span>${icon("arrow")}</button>`;
+            if (n.kind === "page" && n.page)
+              return `<button type="button" class="row notification-link" data-op="page" data-id="${h(n.page)}">${icon("bell")}<span>${h(n.message)}</span>${icon("arrow")}</button>`;
+            return `<div class="row">${icon("bell")}<span>${h(n.message)}</span></div>`;
+          })
           .join("") +
         "</div>"
     : empty("New assignments, due work and approvals show up here.", "You’re all caught up");

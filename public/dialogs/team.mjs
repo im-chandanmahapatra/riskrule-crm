@@ -5,7 +5,8 @@ import { dialog } from "../core/dom.mjs";
 import { hooks } from "../core/hooks.mjs";
 import { person } from "../core/state-selectors.mjs";
 import { data, permission } from "../core/state.mjs";
-import { checkField, inputField, selectField } from "../lib/html.mjs";
+import { btn, checkField, inputField, selectField } from "../lib/html.mjs";
+import { badge, moment } from "../lib/format.mjs";
 
 export function staffDialog(id) {
   const u = person(id) || { active: true, role: "Employee", grants: [] };
@@ -32,8 +33,8 @@ export function staffDialog(id) {
   const grants = [
     ["assign", "Assign shared leads"],
     ["staff", "Manage employee accounts"],
-    ["approve", "Approve reservations and sales"],
-    ["publish", "Publish listings"],
+    ["approve", "Approve deals and upgrades"],
+    ["publish", "Publish plans to riskrule.in"],
   ];
   const allowed = (role, key) =>
     key === "publish" ||
@@ -92,15 +93,34 @@ export function staffDialog(id) {
 
 export function accountDialog() {
   const u = data.me;
+  const sessions = data.activeSessions || [];
+  const sessionsHtml = sessions.length
+    ? `<div class="session-list">${sessions
+        .map(
+          (s) =>
+            `<div class="settings-row"><div><strong>${h(s.userAgent.slice(0, 48))}${s.current ? " (Current)" : ""}</strong><small>Started ${h(moment(s.createdAt))}</small></div>${s.current ? badge("Active") : btn("Revoke", "revokeSession", s.id, "danger")}</div>`,
+        )
+        .join("")}${sessions.length > 1 ? btn("Sign out all other devices", "revokeOtherSessions", "", "ghost") : ""}</div>`
+    : '<p class="muted">Active session info unavailable.</p>';
   showDialog(
-    "Account settings",
+    "Account security & settings",
     '<p class="subtitle">' +
       h(u.name) +
       " · " +
       h(u.email || "") +
       " · " +
       h(u.role) +
-      "</p><h3>Change password</h3>" +
+      '</p><div class="settings-row"><div><strong>Two-Factor Authentication (TOTP)</strong><small>' +
+      (u.totpEnabled
+        ? "Protected with 6-digit authenticator app codes."
+        : "Add Google Authenticator / Authy for extra account security.") +
+      "</small></div>" +
+      (u.totpEnabled
+        ? btn("Disable 2FA", "disableTotpDialog", "", "danger")
+        : btn("Enable 2FA", "setupTotpDialog", "", false, "shield")) +
+      "</div><h3>Active sessions</h3>" +
+      sessionsHtml +
+      "<h3>Change password</h3>" +
       inputField("Current password", "current", "", "password", 'required autocomplete="current-password"') +
       inputField(
         "New password",
@@ -122,6 +142,29 @@ export function accountDialog() {
       toast("Password changed. Sign in with your new password.");
     },
     "Change password",
+  );
+}
+
+export async function setupTotpDialog() {
+  const res = await command("setupTotp", {});
+  showDialog(
+    "Enable Two-Factor Authentication",
+    `<p class="muted">Add this secret key to Google Authenticator or Authy, save your 6 single-use recovery codes, then enter the 6-digit code below.</p>
+     <div class="draft-reply-box"><strong>Secret Key</strong><p class="mono-code">${h(res.secret)}</p></div>
+     <div class="draft-reply-box"><strong>Recovery Codes (save securely)</strong><p class="mono-code">${h((res.recoveryCodes || []).join("  ·  "))}</p></div>` +
+      inputField("6-digit verification code", "code", "", "text", 'required maxlength="10" placeholder="123456"'),
+    (f) => saved("enableTotp", { code: f.code }, "Two-factor authentication enabled."),
+    "Verify & Enable 2FA",
+  );
+}
+
+export function disableTotpDialog() {
+  showDialog(
+    "Disable Two-Factor Authentication",
+    inputField("Confirm current password", "password", "", "password", "required"),
+    (f) => saved("disableTotp", { password: f.password }, "Two-factor authentication disabled."),
+    "Disable 2FA",
+    { confirm: "alert", danger: true },
   );
 }
 

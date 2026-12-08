@@ -4,7 +4,7 @@ import { icon } from "./icons.mjs";
 /* variant: true → primary, or a space-separated list such as "danger" / "primary danger" / "ghost". */
 export function btn(text, action, id = "", variant = false, ico = "") {
   const cls = variant === true ? "primary" : variant || "secondary";
-  return `<button type="button" class="btn ${h(cls)}" data-op="${action}" data-id="${h(id)}">${ico ? icon(ico) : ""}${h(text)}</button>`;
+  return `<button type="button" class="btn ${h(cls)}" data-op="${action}" data-id="${h(id)}">${ico ? icon(ico, 16) : ""}${h(text)}</button>`;
 }
 
 export function opts(items, value = "", blank = "") {
@@ -19,8 +19,8 @@ export function opts(items, value = "", blank = "") {
   );
 }
 
-export function empty(text, title = "", action = "") {
-  return `<div class="empty">${icon("inbox")}${title ? "<strong>" + h(title) + "</strong>" : ""}<span>${h(text)}</span>${action}</div>`;
+export function empty(text, title = "", action = "", ico = "inbox") {
+  return `<div class="empty"><span class="empty-icon">${icon(ico, 20)}</span>${title ? "<strong>" + h(title) + "</strong>" : ""}<span>${h(text)}</span>${action}</div>`;
 }
 
 /* A head is a label string, or { label, sort, dir } for a sortable column. */
@@ -132,7 +132,7 @@ export function skeletonShell() {
   const line = `<div class="skeleton-row">${bar("dot")}<div>${bar()}${bar("short")}</div></div>`;
   return (
     `<div class="shell skeleton-shell" aria-hidden="true">` +
-    `<aside class="sidebar"><div class="brand">${bar("sk-logo")}${bar("sk-brand")}</div><div class="sk-nav">${nav}</div></aside>` +
+    `<aside class="sidebar"><div class="brand"><img class="sk-brand-logo" src="/logo.png" alt="">${bar("sk-brand")}</div><div class="sk-nav">${nav}</div></aside>` +
     `<div class="workspace"><header class="topbar">${bar("sk-crumb")}${bar("sk-search")}</header>` +
     `<div class="content"><div class="sk-head">${bar("title")}${bar("short")}</div>` +
     `<div class="metrics">${metric.repeat(4)}</div>` +

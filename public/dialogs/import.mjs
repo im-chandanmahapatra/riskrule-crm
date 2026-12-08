@@ -8,13 +8,14 @@ import { row, table } from "../lib/html.mjs";
 import { parseCSV } from "../lib/ui-model.mjs";
 
 export function importDialog() {
-  const kind = current === "Plot Inventory" ? "plots" : "leads";
+  const kind = current === "Plans & Tiers" ? "plots" : "leads";
+  const label = kind === "plots" ? "plans" : "traders";
   const guidance =
     kind === "plots"
       ? "Required columns: code, name, price. Optional: externalId."
-      : "Required: name and either phone or email. Optional: source, sourceId, plotCode, nextAction, due (YYYY-MM-DD), interest.";
+      : "Required: name and either phone or email. Optional: source, sourceId, planCode, nextAction, due (YYYY-MM-DD), interest.";
   showDialog(
-    "Import " + kind,
+    "Import " + label,
     '<p class="muted">' +
       h(guidance) +
       '</p><label>CSV file<input type="file" name="csv" accept=".csv,text/csv"></label><label>Or paste CSV<textarea name="pasted" rows="5" placeholder="name,phone,email"></textarea></label>',

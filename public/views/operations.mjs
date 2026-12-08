@@ -29,7 +29,7 @@ export function operationsUI({
   saved,
 }) {
   const entitled = () => ["Owner", "Manager"].includes(workspace().me.role);
-  let rentalView='Inventory';
+  let rentalView = "Accounts";
   const activePeople = () => {
     const { users, me } = workspace();
     return users.filter(
@@ -116,13 +116,24 @@ export function operationsUI({
     );
   }
   function taskDialog(id, propertyId = "") {
-    const { tasks, properties, me } = workspace();
+    const { tasks, properties, tickets = [], me } = workspace();
     const t = tasks.find((t) => t.id === id);
     const people = entitled() ? activePeople() : [me];
+    const openTks = tickets.filter((tk) => tk.status !== "Closed");
     showDialog(
-      t ? "Edit task" : propertyId ? "New maintenance request" : "New task",
+      t ? "Edit task" : propertyId ? "New support ticket" : "New task",
       fields(
         inputField("Task", "title", t?.title, "text", required),
+        selectField(
+          "Priority",
+          "priority",
+          [
+            ["High", "High"],
+            ["Medium", "Medium"],
+            ["Low", "Low"],
+          ],
+          t?.priority || "Medium",
+        ),
         selectField(
           "Assigned to",
           "assigneeId",
@@ -130,9 +141,18 @@ export function operationsUI({
           t?.assigneeId || me.id,
         ),
         inputField("Due date", "due", t?.due || dayKey(), "date", required),
+        openTks.length
+          ? selectField(
+              "Linked Support Ticket (optional)",
+              "ticketId",
+              openTks.map((tk) => [tk.id, `${tk.code} · ${tk.customerName}`]),
+              t?.ticketId || "",
+              "None",
+            )
+          : "",
         entitled()
           ? selectField(
-              "Property",
+              "Account / Desk",
               "propertyId",
               names(properties),
               t?.propertyId || propertyId,
@@ -199,7 +219,7 @@ export function operationsUI({
             ...(manage ? [btn("Edit", "target", t.id)] : []),
           ]),
         ),
-        "No targets yet. Progress is calculated from logged calls, follow-ups, site visits and confirmed sales.",
+        "No targets yet. Progress is calculated from logged calls, follow-ups, product demos and confirmed subscriptions.",
       ),
     );
   }
@@ -219,7 +239,7 @@ export function operationsUI({
           selectField(
             "Activity",
             "metric",
-            ["Call", "Site visit", "Follow-up", "Closed sale"].map((x) => [
+            ["Call", "Product demo", "Follow-up", "Closed sale"].map((x) => [
               x,
               x,
             ]),
@@ -252,7 +272,7 @@ export function operationsUI({
     );
   }
   const rentalName = (id) =>
-    workspace().properties.find((p) => p.id === id)?.name || "Property";
+    workspace().properties.find((p) => p.id === id)?.name || "Account";
   function rentals() {
     const { properties, leases, dues, payments, tasks } = workspace(),
       today = dayKey();
@@ -265,7 +285,7 @@ export function operationsUI({
       return row([
         "<strong>" + h(p.name) + "</strong><small>" + h(p.address) + "</small>",
         h(p.team),
-        badge(occupied ? "Occupied" : "Vacant") +
+        badge(occupied ? "Active" : "No active term") +
           (occupied
             ? "<small>" +
               h(occupied.tenant) +
@@ -274,8 +294,8 @@ export function operationsUI({
               "</small>"
             : ""),
         '<div class="actions">' +
-          (occupied ? "" : btn("Add lease", "lease", p.id, true)) +
-          btn("Maintenance", "maintenance", p.id) +
+          (occupied ? "" : btn("Add subscription", "lease", p.id, true)) +
+          btn("Support ticket", "maintenance", p.id) +
           btn("Edit", "property", p.id, "ghost") +
           "</div>",
       ]);
@@ -289,11 +309,11 @@ export function operationsUI({
         return row([
           h(rentalName(l.propertyId)),
           h(l.tenant) + "<small>" + h(l.contact) + "</small>",
-          date(d.due) + "<small>" + h(d.period) + "</small>",
+          date(d.due) + '<small class="mono-code">' + h(d.period) + "</small>",
           badge(d.paid ? "Partly paid" : state) +
             (d.paid ? "<small>" + h(state) + "</small>" : ""),
-          money(d.paid),
-          money(d.balance),
+          '<span class="mono-code">' + money(d.paid) + "</span>",
+          '<span class="mono-code">' + money(d.balance) + "</span>",
           btn(
             "Record payment",
             "rentPayment",
@@ -302,115 +322,147 @@ export function operationsUI({
           ),
         ]);
       });
-    const sections={"Inventory":()=>section(
-        "Rental inventory",
-        table(
-          ["Property", "Managing team", "Occupancy", "Actions"],
-          propertyRows,
-          "Add your first rental property to create a lease.",
-        ),
-      ),
-"Rent due":()=>section(
-        "Outstanding rent",
-        table(
-          ["Property", "Tenant", "Due date", "Status", "Paid", "Balance", ""],
-          dueRows,
-          "No outstanding rent.",
-        ),
-      ),
-"Leases":()=>section(
-        "Leases",
-        table(
-          ["Property", "Tenant", "Term", "Monthly rent", ""],
-          leases.map((l) =>
-            row([
-              h(rentalName(l.propertyId)),
-              "<strong>" +
-                h(l.tenant) +
-                "</strong><small>" +
-                h(l.contact) +
-                "</small>",
-              date(l.startDate) +
-                " – " +
-                date(l.endDate) +
-                (l.endDate < today
-                  ? "<small>Ended</small>"
-                  : l.startDate > today
-                    ? "<small>Starts later</small>"
-                    : ""),
-              money(l.rent),
-              '<div class="actions">' +
-                btn("Renew", "renewLease", l.id) +
-                (l.endDate > today
-                  ? btn("End early", "endLease", l.id, "danger")
-                  : "") +
-                "</div>",
-            ]),
+    const sections = {
+      Accounts: () =>
+        section(
+          "Managed accounts & prop desks",
+          table(
+            ["Account / Desk", "Managing team", "Status", "Actions"],
+            propertyRows,
+            "Add your first managed account or prop desk to schedule recurring billing.",
           ),
-          "No leases recorded.",
         ),
-      ),
-"Maintenance":()=>section(
-        "Maintenance",
-        table(
-          ["Property", "Work order", "Assigned to", "Due", "Status", ""],
-          tasks
-            .filter((t) => t.propertyId)
-            .map((t) =>
+      "Renewals due": () =>
+        section(
+          "Outstanding renewals",
+          table(
+            ["Account", "Subscriber", "Due date", "Status", "Paid", "Balance", ""],
+            dueRows,
+            "No outstanding renewals.",
+          ),
+        ),
+      Subscriptions: () =>
+        section(
+          "Recurring subscriptions",
+          table(
+            ["Account", "Subscriber", "Term", "Monthly fee", ""],
+            leases.map((l) =>
               row([
-                h(t.propertyName),
-                h(t.title),
-                h(t.assigneeName),
-                date(t.due),
-                badge(t.status),
-                btn("Update status", "taskStatus", t.id, "ghost"),
+                h(rentalName(l.propertyId)),
+                "<strong>" +
+                  h(l.tenant) +
+                  "</strong><small>" +
+                  h(l.contact) +
+                  "</small>",
+                date(l.startDate) +
+                  " – " +
+                  date(l.endDate) +
+                  (l.endDate < today
+                    ? "<small>Ended</small>"
+                    : l.startDate > today
+                      ? "<small>Starts later</small>"
+                      : ""),
+                '<span class="mono-code">' + money(l.rent) + "</span>",
+                '<div class="actions">' +
+                  btn("Renew", "renewLease", l.id) +
+                  (l.endDate > today
+                    ? btn("End early", "endLease", l.id, "danger")
+                    : "") +
+                  "</div>",
               ]),
             ),
-          "No maintenance requests.",
+            "No recurring subscriptions recorded.",
+          ),
         ),
-      ),
-"Receipts":()=>section(
-        "Rent receipts",
-        table(
-          [
-            "Property",
-            "Tenant",
-            "Rent month",
-            "Date received",
-            "Reference",
-            "Amount",
-            "Status",
-          ],
-          payments.map((r) => {
-            const l = leaseMap.get(r.leaseId);
-            return row([
-              h(rentalName(l.propertyId)),
-              h(l.tenant),
-              h(r.period),
-              date(r.paidOn),
-              h(r.reference),
-              money(r.amount),
-              r.reversalReason
-                ? badge("Reversed") + "<small>" + h(r.reversalReason) + "</small>"
-                : btn("Reverse", "reverseReceipt", r.id, "danger"),
-            ]);
-          }),
-          "No payments recorded.",
+      Support: () =>
+        section(
+          "Onboarding & support tickets",
+          table(
+            ["Account", "Ticket", "Assigned to", "Due", "Status", ""],
+            tasks
+              .filter((t) => t.propertyId)
+              .map((t) =>
+                row([
+                  h(t.propertyName),
+                  h(t.title),
+                  h(t.assigneeName),
+                  date(t.due),
+                  badge(t.status),
+                  btn("Update status", "taskStatus", t.id, "ghost"),
+                ]),
+              ),
+            "No support tickets.",
+          ),
         ),
-      )};
-    const balances=dues.filter(d=>d.due<=today&&d.balance>0);
-    const activeLeases=leases.filter(l=>l.startDate<=today&&l.endDate>=today);
-    const figures=[['Rental units',properties.length],['Occupied',activeLeases.length],['Rent due',money(balances.reduce((sum,d)=>sum+d.balance,0))],['Open repairs',tasks.filter(t=>t.propertyId&&t.status!=='Done').length]];
-    return '<div class="summary-strip">'+figures.map(([label,value])=>'<div><small>'+label+'</small><strong>'+h(value)+'</strong></div>').join('')+'</div><div class="section-nav" role="group" aria-label="Rental views">'+Object.keys(sections).map(k=>'<button type="button" data-op="rentView" data-id="'+k+'" aria-pressed="'+(rentalView===k)+'">'+k+'</button>').join('')+'</div>'+sections[rentalView]();
+      Receipts: () =>
+        section(
+          "Payment receipts",
+          table(
+            [
+              "Account",
+              "Subscriber",
+              "Billing month",
+              "Date received",
+              "Razorpay / Ref",
+              "Amount",
+              "Status",
+            ],
+            payments.map((r) => {
+              const l = leaseMap.get(r.leaseId);
+              return row([
+                h(rentalName(l.propertyId)),
+                h(l.tenant),
+                '<span class="mono-code">' + h(r.period) + "</span>",
+                date(r.paidOn),
+                '<span class="mono-code">' + h(r.reference) + "</span>",
+                '<span class="mono-code">' + money(r.amount) + "</span>",
+                r.reversalReason
+                  ? badge("Reversed") + "<small>" + h(r.reversalReason) + "</small>"
+                  : btn("Reverse", "reverseReceipt", r.id, "danger"),
+              ]);
+            }),
+            "No payments recorded.",
+          ),
+        ),
+    };
+    const balances = dues.filter((d) => d.due <= today && d.balance > 0);
+    const activeLeases = leases.filter((l) => l.startDate <= today && l.endDate >= today);
+    const figures = [
+      ["Managed accounts", properties.length],
+      ["Active terms", activeLeases.length],
+      ["Renewals due", money(balances.reduce((sum, d) => sum + d.balance, 0))],
+      ["Open tickets", tasks.filter((t) => t.propertyId && t.status !== "Done").length],
+    ];
+    return (
+      '<div class="summary-strip">' +
+      figures
+        .map(([label, value]) => "<div><small>" + label + "</small><strong>" + h(value) + "</strong></div>")
+        .join("") +
+      '</div><div class="section-nav" role="group" aria-label="Billing views">' +
+      Object.keys(sections)
+        .map(
+          (k) =>
+            '<button type="button" data-op="rentView" data-id="' +
+            k +
+            '" aria-pressed="' +
+            (rentalView === k) +
+            '">' +
+            k +
+            "</button>",
+        )
+        .join("") +
+      "</div>" +
+      sections[rentalView]()
+    );
   }
   function propertyDialog(id) {
     const { properties, me } = workspace(),
       p = properties.find((p) => p.id === id);
     showDialog(
-      p ? "Edit rental property" : "Add rental property",
+      p ? "Edit managed account" : "Add managed account",
       fields(
-        inputField("Property or unit name", "name", p?.name, "text", required),
-        inputField("Address", "address", p?.address, "text", required),
+        inputField("Account or desk name", "name", p?.name, "text", required),
+        inputField("Desk / city / broker notes", "address", p?.address, "text", required),
         inputField(
           "Managing team",
           "team",
@@ -423,28 +475,28 @@ export function operationsUI({
         saved(
           "property",
           { ...f, id: p?.id, version: p?.version },
-          "Property saved.",
+          "Account saved.",
         ),
     );
   }
   function leaseDialog(propertyId) {
     showDialog(
-      "New lease · " + rentalName(propertyId),
+      "New subscription · " + rentalName(propertyId),
       fields(
-        inputField("Tenant name", "tenant", "", "text", required),
-        inputField("Tenant contact", "contact", "", "text", required),
+        inputField("Subscriber name", "tenant", "", "text", required),
+        inputField("Subscriber email or phone", "contact", "", "text", required),
         inputField("Start date", "start", dayKey(), "date", required),
         inputField("End date", "end", "", "date", required),
         inputField(
-          "Monthly rent (₹)",
+          "Monthly fee (₹)",
           "rent",
           "",
           "number",
           'required min="0.01" step="0.01"',
         ),
       ) +
-        "<p>Rent is due monthly on the lease start day, or the last day of a shorter month.</p>",
-      (f) => saved("lease", { ...f, propertyId }, "Lease created."),
+        "<p>Billing is due monthly on the subscription start day, or the last day of a shorter month.</p>",
+      (f) => saved("lease", { ...f, propertyId }, "Subscription created."),
     );
   }
   function endDialog(id) {
@@ -452,17 +504,17 @@ export function operationsUI({
     const latest = dayBefore(l.endDate);
     const suggested = dayKey() <= latest ? dayKey() : latest;
     showDialog(
-      "End lease · " + l.tenant,
+      "End subscription · " + l.tenant,
       inputField(
-        "Last occupied date",
+        "Last active date",
         "end",
         suggested < l.startDate ? l.startDate : suggested,
         "date",
         'required min="' + h(l.startDate) + '" max="' + h(latest) + '"',
       ) +
-        "<p class=\"muted\">Rent instalments after this date are removed. Paid periods must stay within the term.</p>",
+        '<p class="muted">Future billing instalments after this date are removed. Paid periods must stay within the term.</p>',
       (f) =>
-        saved("endLease", { ...f, id, version: l.version }, "Lease updated."),
+        saved("endLease", { ...f, id, version: l.version }, "Subscription updated."),
       "Confirm end date",
     );
   }
@@ -473,9 +525,9 @@ export function operationsUI({
     );
     const requestId = crypto.randomUUID();
     showDialog(
-      "Record rent payment",
+      "Record subscription payment",
       fields(
-        inputField("Rent month", "period", period, "text", "readonly"),
+        inputField("Billing month", "period", period, "text", "readonly"),
         inputField(
           "Amount received (₹)",
           "amount",
@@ -485,7 +537,7 @@ export function operationsUI({
         ),
         inputField("Date received", "paidOn", dayKey(), "date", required),
         inputField(
-          "Receipt or transfer reference",
+          "Razorpay order / UTR reference",
           "reference",
           "",
           "text",
@@ -500,13 +552,13 @@ export function operationsUI({
   function renewDialog(id) {
     const l = workspace().leases.find((l) => l.id === id);
     showDialog(
-      "Renew lease · " + l.tenant,
+      "Renew subscription · " + l.tenant,
       inputField("New end date", "end", l.endDate, "date", required) +
-        "<p>Renew at the current monthly rent of " +
+        "<p>Renew at the current monthly fee of " +
         money(l.rent) +
         ".</p>",
       (f) =>
-        saved("renewLease", { ...f, id, version: l.version }, "Lease renewed."),
+        saved("renewLease", { ...f, id, version: l.version }, "Subscription renewed."),
     );
   }
   function reverseDialog(id) {
@@ -525,8 +577,11 @@ export function operationsUI({
     );
   }
   return {
-    setRentalView(view){if(['Inventory','Rent due','Leases','Maintenance','Receipts'].includes(view))rentalView=view;},
-    views: { Tasks: tasks, Targets: targets, Rentals: rentals },
+    setRentalView(view) {
+      if (["Accounts", "Renewals due", "Subscriptions", "Support", "Receipts"].includes(view))
+        rentalView = view;
+    },
+    views: { Tasks: tasks, Targets: targets, "Billing & Desks": rentals },
     actions: {
       task: taskDialog,
       taskStatus: statusDialog,

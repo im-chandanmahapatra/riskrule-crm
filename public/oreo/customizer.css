@@ -1,0 +1,215 @@
+.obc-root { display: flex; flex-direction: column; gap: 18px; }
+.obc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.obc-dirty-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+  white-space: nowrap;
+}
+
+.obc-grid {
+  display: grid;
+  grid-template-columns: minmax(290px, 340px) minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+
+.obc-preview-col { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 12px; }
+.obc-stage {
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 18px;
+  background: linear-gradient(180deg, #ffffff 0%, #f4f7fb 100%);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transition: background .2s ease;
+}
+.obc-stage[data-bg=dark] {
+  background: linear-gradient(180deg, #111827 0%, #0b1220 100%);
+  border-color: #1e293b;
+  color: #e2e8f0;
+}
+.obc-stage-top { width: 100%; display: flex; justify-content: space-between; align-items: center; }
+.obc-badge { font-size: 10px; font-weight: 700; letter-spacing: 1.4px; color: #64748b; }
+.obc-stage[data-bg=dark] .obc-badge { color: #94a3b8; }
+
+.obc-bg-toggle, .obc-angles {
+  display: inline-flex;
+  gap: 4px;
+  background: rgba(148, 163, 184, 0.14);
+  padding: 3px;
+  border-radius: 999px;
+}
+.obc-bg-toggle button, .obc-angles button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.obc-bg-toggle button.is-active, .obc-angles button.is-active {
+  background: #1e3a5f;
+  color: #fff;
+}
+
+.obc-canvas-host {
+  width: 320px;
+  height: 340px;
+  display: grid;
+  place-items: center;
+}
+.obc-canvas-host canvas { display: block; max-width: 100%; max-height: 100%; }
+
+.obc-test-box {
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: var(--surface-2, #f8fafc);
+}
+.obc-test-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.obc-test-pills button {
+  border: 1px solid var(--line, #dbe4ee);
+  background: var(--surface, #fff);
+  color: var(--ink, #334155);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.obc-test-pills button:hover { background: #eff6ff; border-color: #93c5fd; }
+
+.obc-controls-col { display: flex; flex-direction: column; gap: 16px; }
+.obc-group { display: flex; flex-direction: column; gap: 8px; }
+.obc-label { font-size: 12px; font-weight: 700; color: var(--ink, #1e293b); }
+.obc-label small { font-weight: 500; color: var(--ink-2, #64748b); }
+.obc-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 700; }
+.obc-field input {
+  max-width: 300px;
+  padding: 8px 12px;
+  border: 1px solid var(--line, #cbd5e1);
+  border-radius: 10px;
+  background: var(--surface, #fff);
+  color: inherit;
+  font-size: 13px;
+}
+
+.obc-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.obc-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px 6px 7px;
+  border: 1px solid var(--line, #dbe4ee);
+  border-radius: 999px;
+  background: var(--surface, #fff);
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.obc-swatch i {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(15, 23, 42, 0.18);
+  display: inline-block;
+}
+.obc-swatch.is-active {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.08);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+}
+.obc-swatch-dot { padding: 5px; }
+
+.obc-accent-row, .obc-seg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.obc-inline-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.obc-slider { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-2, #64748b); }
+.obc-slider input { width: 105px; accent-color: #2563eb; }
+
+.obc-seg {
+  display: inline-flex;
+  border: 1px solid var(--line, #dbe4ee);
+  border-radius: 10px;
+  background: var(--surface-2, #f8fafc);
+  padding: 3px;
+  gap: 2px;
+}
+.obc-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2, #475569);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.obc-seg button.is-active {
+  background: var(--surface, #fff);
+  color: var(--ink, #0f172a);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+.obc-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.obc-card {
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #dbe4ee);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.obc-card strong { font-size: 12.5px; }
+.obc-card small { font-size: 11px; color: var(--ink-2, #64748b); line-height: 1.4; }
+.obc-card.is-active { border-color: #2563eb; background: rgba(37, 99, 235, 0.07); }
+
+.obc-presence-grid, .obc-behaviour-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+.obc-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.obc-check input { accent-color: #2563eb; }
+.obc-dock-pick { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; font-size: 12px; font-weight: 600; margin-top: 2px; }
+
+.obc-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--line, #e2e8f0);
+  padding-top: 14px;
+  flex-wrap: wrap;
+}
+.obc-status { font-size: 12px; margin: 0; color: var(--ink-2, #64748b); }
+.obc-status[data-kind=success] { color: #15803d; font-weight: 600; }
+.obc-status[data-kind=error] { color: #b91c1c; font-weight: 600; }
+.obc-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.obc-loading, .obc-error { padding: 24px; text-align: center; color: var(--ink-2, #64748b); font-size: 13px; }
+
+@media (max-width: 960px) {
+  .obc-grid { grid-template-columns: 1fr; }
+  .obc-preview-col { position: static; align-items: center; }
+  .obc-cards { grid-template-columns: 1fr; }
+  .obc-presence-grid, .obc-behaviour-grid { grid-template-columns: 1fr; }
+}

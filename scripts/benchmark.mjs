@@ -11,17 +11,17 @@ const db = await openStore(":memory:");
 const ownerId = await db.tx((q) =>
   bootstrap(q, { name: "Owner", email: "o@example.test", password: "benchmark-password-1" }),
 );
-const stages = ["New enquiry", "Contacted", "Qualified", "Visit scheduled", "Offer", "Lost"];
-const sources = ["Website", "WhatsApp", "Walk-in", "Referral", "Portal"];
+const stages = ["New enquiry", "Contacted", "Qualified", "Demo scheduled", "Proposal", "Lost"];
+const sources = ["riskrule.in", "WhatsApp", "Direct", "Referral (/r/)", "Prop Desk"];
 const seedStart = performance.now();
 await db.tx(async (q) => {
   for (let i = 0; i < 20; i++)
     await q(
       "INSERT INTO plots(id,code,name,price) VALUES(?,?,?,?)",
-      "plot" + i,
-      "P-" + i,
-      "Plot " + i,
-      1000000 + i * 1000,
+      "plan" + i,
+      "RR-" + i,
+      "RiskRule Plan " + i,
+      999 + i * 500,
     );
   const day = new Date().toISOString();
   for (let i = 0; i < leads; i++) {
@@ -29,13 +29,13 @@ await db.tx(async (q) => {
     await q(
       "INSERT INTO leads(id,name,email,phone,source,private,stage,next_action,due,interest,message,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
       id,
-      "Buyer " + i,
-      "buyer" + i + "@example.test",
+      "Trader " + i,
+      "trader" + i + "@riskrule.test",
       "+9190000" + String(i).padStart(5, "0"),
       sources[i % sources.length],
       0,
       stages[i % stages.length],
-      "Call buyer",
+      "Follow up trader",
       day.slice(0, 10),
       "",
       "",
@@ -48,7 +48,7 @@ await db.tx(async (q) => {
         id,
         ownerId,
         "Call",
-        "Discussed plot options and budget with the buyer.",
+        "Discussed broker sync and RiskRule annual subscription.",
         day,
       );
   }
@@ -72,6 +72,6 @@ console.log(
 );
 const q = async (sql, ...args) => db.tx((x) => x(sql, ...args), { readOnly: true });
 const t1 = performance.now();
-await q("SELECT * FROM leads WHERE stage=? ORDER BY created_at DESC LIMIT 20", "Offer");
+await q("SELECT * FROM leads WHERE stage=? ORDER BY created_at DESC LIMIT 20", "Proposal");
 console.log(`indexed page query: ${(performance.now() - t1).toFixed(1)} ms`);
 await db.close();

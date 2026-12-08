@@ -91,6 +91,68 @@ test("static files are compressed and revalidated with ETags", async (t) => {
   assert.equal(again.status, 304);
 });
 
+test("RiskRule brand assets and self-hosted fonts are served cleanly", async (t) => {
+  const { url } = await boot(t);
+  const html = await (await fetch(url + "/")).text();
+  assert.match(html, /RiskRule CRM/);
+  assert.ok(!/3VENI/i.test(html));
+  const logo = await fetch(url + "/logo.png");
+  assert.equal(logo.status, 200);
+  assert.equal(logo.headers.get("content-type"), "image/png");
+  const favicon = await fetch(url + "/favicon.ico");
+  assert.equal(favicon.status, 200);
+  assert.equal(favicon.headers.get("content-type"), "image/x-icon");
+  const font = await fetch(url + "/fonts/space-grotesk-700.woff2");
+  assert.equal(font.status, 200);
+  assert.equal(font.headers.get("content-type"), "font/woff2");
+  assert.equal(font.headers.get("cache-control"), "public, max-age=31536000, immutable");
+});
+
+test("Sec-Fetch-Site and production Origin hardening block cross-site or headerless mutations", async (t) => {
+  const origin = "https://crm.riskrule.in";
+  const secure = await boot(t, { env: { CRM_PUBLIC_ORIGIN: origin } });
+  const setup = await fetch(secure.url + "/api/setup", {
+    method: "POST",
+    headers: { "content-type": "application/json", host: "127.0.0.1", origin },
+    body: JSON.stringify({ name: "Owner", email: "o@riskrule.test", password: "correct-horse-battery" }),
+  });
+  assert.equal(setup.status, 200);
+  const cookie = setup.headers.get("set-cookie").split(";")[0];
+
+  const crossSite = await fetch(secure.url + "/api/action", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie, "sec-fetch-site": "cross-site" },
+    body: JSON.stringify({ action: "createLead", name: "X", phone: "99999999" }),
+  });
+  assert.equal(crossSite.status, 403);
+
+  const missingBoth = await fetch(secure.url + "/api/action", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ action: "createLead", name: "X", phone: "99999999" }),
+  });
+  assert.equal(missingBoth.status, 403);
+
+  const sameOriginFetch = await fetch(secure.url + "/api/action", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie, "sec-fetch-site": "same-origin" },
+    body: JSON.stringify({ action: "createLead", name: "Valid Trader", phone: "+919876543210" }),
+  });
+  assert.equal(sameOriginFetch.status, 200);
+});
+
+test("Vercel serverless loader fails fast when DATABASE_URL is missing", async () => {
+  const { resolveServerlessLocation } = await import("../api/index.mjs");
+  assert.throws(
+    () => resolveServerlessLocation({ VERCEL: "1" }),
+    /DATABASE_URL is required/,
+  );
+  assert.equal(
+    resolveServerlessLocation({ VERCEL: "1", DATABASE_URL: "postgres://example/db" }),
+    "postgres://example/db",
+  );
+});
+
 test("health endpoint reports status without requiring a session", async (t) => {
   const { url } = await boot(t);
   const res = await fetch(url + "/api/health");

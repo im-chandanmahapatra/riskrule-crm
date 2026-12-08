@@ -17,32 +17,32 @@ export function reports() {
   const value = data.sales.reduce((sum, s) => sum + s.amount, 0);
   const won = data.leads.filter((l) => l.stage === "Won").length;
   const closedDeals =
-    '<section class="panel"><div class="section-head"><h2>Confirmed sales</h2>' +
+    '<section class="panel"><div class="section-head"><h2>Confirmed subscriptions</h2>' +
     (data.sales.length
       ? btn("Export CSV", "exportSales", "", false, "download")
       : "") +
     "</div>" +
     table(
-      ["Client", "Plot", "Sale date", "Sale price", "Credited to"],
+      ["Trader", "Plan", "Confirmed date", "Amount", "Credited to"],
       data.sales.map((s) =>
         row([
           h(lead(s.leadId)?.name),
           h(labelPlot(lead(s.leadId)?.plotId)),
           date(s.soldOn),
-          money(s.amount),
+          '<span class="mono-code">' + money(s.amount) + "</span>",
           personCell(s.creditedTo, "Team member"),
         ]),
       ),
-      "Confirmed sales from Land Deals appear here.",
+      "Confirmed upgrades from Subscriptions appear here.",
     ) +
     (data.sales.length
-      ? '<p class="table-total">Total sales value · ' + money(value) + "</p>"
+      ? '<p class="table-total">Total confirmed revenue · ' + money(value) + "</p>"
       : "") +
     "</section>";
   return (
     summaryStrip([
-      ["Recorded sales value", money(value)],
-      ["Recorded sales", data.sales.length],
+      ["Recorded revenue", money(value)],
+      ["Confirmed upgrades", data.sales.length],
       ["Enquiries", data.leads.length],
       [
         "Conversion",
@@ -51,8 +51,8 @@ export function reports() {
       ],
     ]) +
     closedDeals +
-    `<section class="panel"><h2>Leads by source</h2>${table(
-      ["Source", "Enquiries", "Closed sales", "Conversion"],
+    `<section class="panel"><h2>Enquiries by source</h2>${table(
+      ["Source", "Enquiries", "Confirmed upgrades", "Conversion"],
       [...sources]
         .sort((a, b) => b[1].total - a[1].total)
         .map(([s, v]) => {
@@ -65,7 +65,7 @@ export function reports() {
           ]);
         }),
       "No enquiries in the reporting period.",
-    )}</section>${permission.hr ? `<section class="panel"><h2>Team activity totals</h2>${table(["Leads", "Follow-ups", "Visits"], [row([h(totals.leads ?? 0), h(totals.followUps ?? 0), h(totals.visits ?? 0)])])}</section>` : ""}`
+    )}</section>${permission.hr ? `<section class="panel"><h2>Team activity totals</h2>${table(["Traders", "Follow-ups", "Demos"], [row([h(totals.leads ?? 0), h(totals.followUps ?? 0), h(totals.visits ?? 0)])])}</section>` : ""}`
   );
 }
 

@@ -8,8 +8,39 @@ import {
   editContactDialog,
 } from "./clients.mjs";
 import { reserveDialog, reservationDialog, plotDialog, publishDialog } from "./deals.mjs";
-import { staffDialog, accountDialog } from "./team.mjs";
+import { staffDialog, accountDialog, setupTotpDialog, disableTotpDialog } from "./team.mjs";
 import { importDialog } from "./import.mjs";
+import {
+  newTicketDialog,
+  assignTicketDialog,
+  editTicketDialog,
+  resolveTicketDialog,
+  escalateTicketDialog,
+  taskForTicketDialog,
+  newDirectMessageDialog,
+  newGroupChannelDialog,
+  newAnnouncementDialog,
+  newRequestDialog,
+  csatDialog,
+} from "./support.mjs";
+import {
+  editEmployeeProfileDialog,
+  reviewRequestDialog,
+  adjustLeaveDialog,
+  markAttendanceDialog,
+  seedChecklistDialog,
+  newOnboardingItemDialog,
+  newHrDocumentDialog,
+  newRecognitionDialog,
+  offboardEmployeeDialog,
+} from "./hr.mjs";
+import {
+  kbArticleDialog,
+  saveAffiliateDialog,
+  recordPayoutDialog,
+  mergeLeadDialog,
+  erasePiiDialog,
+} from "./owner.mjs";
 
 export const dialogActions = {
   ...operations.actions,
@@ -18,11 +49,42 @@ export const dialogActions = {
   assign: assignmentDialog,
   history: historyDialog,
   editContact: editContactDialog,
+  edit: editContactDialog,
   reserve: reserveDialog,
   reservation: reservationDialog,
   plot: plotDialog,
   publish: publishDialog,
   staff: staffDialog,
   account: accountDialog,
+  setupTotpDialog: setupTotpDialog,
+  disableTotpDialog: disableTotpDialog,
   import: importDialog,
+  newTicket: () => newTicketDialog(""),
+  newTicketForCustomer: (leadId) => newTicketDialog(leadId),
+  newTicketForLead: (leadId) => newTicketDialog(leadId),
+  assignTicket: assignTicketDialog,
+  editTicket: editTicketDialog,
+  resolveTicket: resolveTicketDialog,
+  escalateTicket: escalateTicketDialog,
+  taskForTicket: taskForTicketDialog,
+  newDirectMessage: newDirectMessageDialog,
+  newGroupChannel: newGroupChannelDialog,
+  newAnnouncement: newAnnouncementDialog,
+  newRequest: newRequestDialog,
+  csatTicket: csatDialog,
+  editEmployeeProfile: editEmployeeProfileDialog,
+  reviewRequest: reviewRequestDialog,
+  adjustLeave: adjustLeaveDialog,
+  markAttendance: markAttendanceDialog,
+  seedChecklistDialog: seedChecklistDialog,
+  newOnboardingItem: newOnboardingItemDialog,
+  newHrDocument: newHrDocumentDialog,
+  newRecognition: newRecognitionDialog,
+  offboardEmployee: offboardEmployeeDialog,
+  newKbArticle: () => kbArticleDialog(""),
+  editKbArticle: kbArticleDialog,
+  saveAffiliateDialog: saveAffiliateDialog,
+  recordPayoutDialog: recordPayoutDialog,
+  mergeLead: mergeLeadDialog,
+  erasePii: erasePiiDialog,
 };

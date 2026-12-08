@@ -1,0 +1,16 @@
+CREATE TABLE IF NOT EXISTS companion_preferences(user_id text PRIMARY KEY REFERENCES staff(id),settings text NOT NULL DEFAULT '{}',version integer NOT NULL DEFAULT 1,updated_at text NOT NULL);
+CREATE TABLE IF NOT EXISTS companion_conversations(id text PRIMARY KEY,user_id text NOT NULL REFERENCES staff(id),title text NOT NULL,created_at text NOT NULL,updated_at text NOT NULL,expires_at text NOT NULL,UNIQUE(id,user_id));
+ALTER TABLE assistant_messages ADD COLUMN conversation_id text REFERENCES companion_conversations(id);
+ALTER TABLE assistant_messages ADD COLUMN request_id text;
+CREATE INDEX IF NOT EXISTS companion_message_page ON assistant_messages(conversation_id,user_id,created_at,id);
+CREATE UNIQUE INDEX IF NOT EXISTS companion_message_request ON assistant_messages(user_id,request_id,role);
+CREATE TABLE IF NOT EXISTS companion_tool_executions(id text PRIMARY KEY,user_id text NOT NULL REFERENCES staff(id),request_id text NOT NULL,tool_name text NOT NULL,state text NOT NULL CHECK(state IN ('reserved','succeeded','failed')),input_tokens integer NOT NULL DEFAULT 0,output_tokens integer NOT NULL DEFAULT 0,cost_microusd integer NOT NULL DEFAULT 0,created_at text NOT NULL,updated_at text NOT NULL,UNIQUE(user_id,request_id,tool_name));
+CREATE INDEX IF NOT EXISTS companion_usage_time ON companion_tool_executions(created_at,state);
+CREATE TABLE IF NOT EXISTS companion_budget(bucket text PRIMARY KEY,cost_microusd integer NOT NULL DEFAULT 0);
+ALTER TABLE kb_articles ADD COLUMN publication_status text NOT NULL DEFAULT 'draft' CHECK(publication_status IN ('draft','approved','retired'));
+ALTER TABLE kb_articles ADD COLUMN audience text NOT NULL DEFAULT 'all_staff' CHECK(audience IN ('all_staff','hr_owner','owner'));
+ALTER TABLE kb_articles ADD COLUMN version integer NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS companion_reminders(id text PRIMARY KEY,user_id text NOT NULL REFERENCES staff(id),title text NOT NULL,due_at text NOT NULL,timezone text NOT NULL,status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','delivered','cancelled')),version integer NOT NULL DEFAULT 1,request_id text NOT NULL,created_at text NOT NULL,UNIQUE(user_id,request_id));
+CREATE INDEX IF NOT EXISTS companion_reminder_due ON companion_reminders(status,due_at);
+ALTER TABLE notifications ADD COLUMN event_key text;
+CREATE UNIQUE INDEX IF NOT EXISTS notification_event_unique ON notifications(event_key);

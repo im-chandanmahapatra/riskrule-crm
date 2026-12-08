@@ -1,138 +1,98 @@
-# Architecture
+# Architecture — RiskRule CRM (`riskrulecrm`)
 
-A single Node.js process serves a browser app and a JSON API over one database (SQLite by default, PostgreSQL optionally). There are no build steps and no runtime dependencies except `pg` for PostgreSQL.
+A single Node.js process serves a zero-bundler ES-module browser application and JSON/SSE API over one relational database (SQLite by default, PostgreSQL optionally in the `riskrule_crm` schema). There are no build steps and only one runtime dependency (`pg` for PostgreSQL).
 
 ```
-Browser (ES modules)                         Server (Node 24)                         Storage
-────────────────────                         ────────────────                         ───────
-app.js  ── fetch ──────────────────────────► server.mjs  routing, sessions, throttling
- views/    string builders                      ├─ lib/http.mjs        headers, gzip, ETag, static files
- dialogs/  forms → command()                    ├─ lib/rate-limit.mjs  sign-in throttles
- core/     state, api, dialog                   ├─ lib/logger.mjs      structured logs
- lib/      pure helpers                         ├─ crm.mjs             leads, deals, plots, staff (state + act)
-                                                ├─ operations.mjs      rentals, tasks, targets
-                                                ├─ validation.mjs      input parsing and rules
-                                                ├─ portal.mjs / sync.mjs / whatsapp.mjs   integrations
-                                                └─ store.mjs ───────────────────────► SQLite or PostgreSQL
-                                                                                       migrations/*.sql
+Browser (ES modules)                         Server (Node 22+/24)                     Storage
+────────────────────                         ────────────────────                     ───────
+app.js  ── fetch + SSE ────────────────────► server.mjs  routing, auth, 2FA, SSE, uploads, rate-limit
+ views/    HTML string builders                 ├─ lib/http.mjs        headers, gzip, ETag, static files (.woff2)
+ dialogs/  modal forms → command()              ├─ lib/rate-limit.mjs  DB-backed + in-memory rate limits
+ core/     boot, state, api, dialog, dom        ├─ lib/totp.mjs        zero-dep RFC 6238 TOTP & recovery codes
+ lib/      pure helpers                         ├─ lib/uploads.mjs     safe file upload storage + magic-byte checks
+                                                ├─ lib/comms.mjs       Email (Resend) & WhatsApp dispatch adapter
+                                                ├─ lib/events.mjs      SSE event broker (single-instance)
+                                                ├─ lib/logger.mjs      structured JSON logs (zero PII)
+                                                ├─ crm.mjs             traders, deals, plans, staff, 2FA, DPDP
+                                                ├─ operations.mjs      billing & desks, tasks, monthly targets
+                                                ├─ support.mjs         facade → tickets.mjs, messaging.mjs, assistant.mjs
+                                                ├─ hr.mjs              HR directory, onboarding, attendance, leave, docs, kudos
+                                                ├─ owner.mjs           executive BI, affiliates, settings, webhook health
+                                                ├─ riskrule-webhook.mjs real-time riskrule.in SaaS event processor
+                                                ├─ portal.mjs / sync.mjs / whatsapp.mjs   portal & WhatsApp connectors
+                                                ├─ validation.mjs      input parsing, optimistic locking, dates (IST)
+                                                └─ store.mjs ───────────────────────► SQLite or PostgreSQL (riskrule_crm)
+                                                                                       migrations/001..009.sql
 ```
 
-## Request flow
+## Request & Real-Time Flow
 
-1. `server.mjs` rejects unknown hosts, sets security headers and a request id, and routes.
-2. `GET /api/state` authenticates the session, answers `304` if the revision tag matches, otherwise runs `state()` in a read-only transaction and returns everything the signed-in person may see.
-3. `POST /api/action` authenticates, then runs `act()` in one write transaction. `act()` dispatches on `action`, checks permissions and version numbers, writes, and appends to the audit log. Either everything commits or nothing does.
-4. After a commit the server bumps a revision counter so the next poll sees a changed tag.
+1. `server.mjs` enforces host allow-listing, attaches hardened security headers (`CSP`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `COOP/CORP`, `HSTS` over HTTPS) and `X-Request-Id`, and dispatches requests.
+2. `GET /api/state` authenticates the session cookie, answers `304` when the revision ETag matches, otherwise runs `state()` inside a `READ ONLY` transaction and returns the role-scoped workspace snapshot (with `activities` bounded to `LIMIT 1000`).
+3. `GET /api/leads`, `GET /api/tickets`, and `GET /api/audit` provide server-side paginated, searchable slices for large workspaces.
+4. `GET /api/events` streams Server-Sent Events (`state:changed`) on single-instance deployments so open panels refresh automatically without losing scroll position; multi-instance / Vercel deployments gracefully fall back to ETag polling.
+5. `POST /api/action` verifies `Origin` / `Sec-Fetch-Site`, authenticates, and executes `act()` inside one serialized write transaction with RBAC checks, optimistic `version` locking (`409` on stale writes), and atomic `audit` logging.
+6. `POST /api/attachments` and `GET /api/attachments/:id` handle 5 MB max uploads with extension, MIME, and magic-byte validation plus server-side RBAC on download.
 
-The browser holds one snapshot (`core/state.mjs`), renders pages from it, and re-fetches after each action. It polls every 30 seconds with `If-None-Match`; an unchanged workspace costs a session lookup and a 304.
-
-## Server modules
+## Server Modules
 
 | Module | Responsibility |
 | --- | --- |
-| `server.mjs` | HTTP routing, cookies and sessions, origin checks, sign-in throttling, graceful shutdown. No business rules. |
-| `crm.mjs` | `state(q, userId)` builds the permitted snapshot. `act(q, userId, input)` applies sales, deals, plots, staff and import actions. |
-| `operations.mjs` | The same pair for rentals, leases, receipts, tasks and targets. `act()` falls through to it. |
-| `validation.mjs` | `str`, `date`, `email`, `price`, `checkVersion`, `today` and the `fail(message, status)` helper. |
-| `store.mjs` | `openStore(location)` returns `{ tx, ping, backup, close }` for either database and applies migrations. `q(sql, ...args)` uses `?` placeholders and returns camelCase rows. |
-| `lib/*` | Small reusable pieces with no knowledge of the CRM: HTTP helpers, rate limiter, logger, backup, demo seed. |
+| `server.mjs` | HTTP routing, sessions, TOTP login challenge, forgot/reset password endpoints, persistent rate limits, SSE stream, attachments, paginated endpoints, webhooks, graceful shutdown. |
+| `crm.mjs` | Core `state()` / `act()` orchestration, trader leads, duplicate merge, DPDP PII export & erasure, subscription approvals, plan capacity (`unlimited`/`limited`), staff accounts, TOTP setup/disable, active session management, CSV imports. |
+| `operations.mjs` | Managed prop desks, recurring subscriptions, Razorpay/UTR receipts & reversals, Kanban & ticket-linked tasks (with HR team-wide visibility), monthly targets. |
+| `support.mjs` | Support workspace facade composing `tickets.mjs`, `messaging.mjs`, and `assistant.mjs`, plus employee requests, attendance clock-in/out, and notifications. |
+| `tickets.mjs` | Support ticket lifecycle (`#001`+), strict RBAC (`canEditTicket`), SLA & FRT/CSAT analytics, inbound/outbound replies, escalations, and attachments. |
+| `messaging.mjs` | Cross-role internal DMs (Employee/HR/Owner/Manager), group channels, unread tracking, availability status, and announcements. |
+| `assistant.mjs` | Ask RiskRule grounded assistant (Knowledge Base + live ticket retrieval, optional Gemini API synthesis) and KB Admin CRUD. |
+| `hr.mjs` | HR directory & extended profiles, onboarding checklists, attendance logs & HR corrections, leave balance auto-deduction, employee documents, recognitions, HR workload & analytics. |
+| `owner.mjs` | Unified Executive & Support BI, affiliate partner & payout management, workspace settings, webhook delivery health, and Owner audit views. |
+| `riskrule-webhook.mjs` | Processes HMAC-verified `POST /webhooks/riskrule` events (`user.registered`, `subscription.activated`, `subscription.cancelled`, `payment.captured`, `broker.sync_failed`) with `webhook_events` idempotency. |
+| `validation.mjs` | `str`, `date`, `email`, `price`, `phoneKey`, `checkVersion`, `today` (IST default), and `fail(message, status)`. |
+| `store.mjs` | `openStore(location)` returning `{ tx, ping, backup, close }` for SQLite or PostgreSQL (`CRM_DB_SCHEMA`, default `riskrule_crm`) with numbered migrations. |
+| `lib/*` | `http.mjs`, `rate-limit.mjs`, `totp.mjs`, `uploads.mjs`, `comms.mjs`, `events.mjs`, `logger.mjs`, `backup.mjs`, `demo.mjs`. |
 
-Rules the code follows:
+## Database & Migrations (`001`–`009`)
 
-- Every database access happens inside `db.tx(...)`. Writes are serialised (SQLite queue, PostgreSQL advisory lock), so a handler never sees a half-applied change.
-- Errors that should reach the user are raised with `fail(message, status)`. Anything else becomes a generic 500 and is logged without request data.
-- Records that two people can edit carry a `version`; the client sends the version it saw and a mismatch returns 409.
+`migrations/NNN_name.sql` files execute once in filename order and are tracked in `schema_migrations`:
+- `001_initial.sql`: core CRM tables (`staff`, `sessions`, `plots`, `leads`, `activities`, `reservations`, `assignments`, `audit`, `properties`, `leases`, `payments`, `tasks`, `targets`, `whatsapp_messages`, `sales`, `receipt_reversals`).
+- `002_performance_indexes.sql` & `003_activity_time_index.sql`: read/sort indexes.
+- `004_plan_capacity.sql`: `plots.plan_type` (`unlimited` | `limited`), `seat_limit`, `seats_used`.
+- `005_employee_support_workspace.sql`: `support_tickets`, `ticket_messages`, `conversations`, `conversation_members`, `team_messages`, `announcements`, `kb_articles`, `assistant_messages`, `notification_reads`, `staff.availability`, `leads.customer_code`, `tasks.priority/ticket_id/lead_id`.
+- `006_cleanup_and_employee_ops.sql`: `webhook_events`, `webhook_deliveries`, `attachments`, `employee_requests`, `attendance_logs`, `support_tickets.last_edited_by/csat_score/csat_comment`, `ticket_messages.delivery_status/delivery_ref`, `staff` profile & notification preference columns.
+- `007_hr_operations.sql`: `leave_balances`, `onboarding_items`, `employee_documents`, `recognitions`.
+- `008_owner_saas_and_affiliates.sql`: structured `leads` SaaS fields (broker, segment, trial/plan dates, archive), `sales`/`payments` Razorpay columns, `affiliates`, `affiliate_payouts`, `workspace_settings`.
+- `009_security_scale_compliance.sql`: `auth_rate_limits`, `password_resets`, `staff` TOTP & recovery code columns, `sessions` device/IP metadata, and scale indexes.
 
-## Database and migrations
+Migration rules:
+- Never edit a released migration; add the next numbered file.
+- Keep statements idempotent and within the SQL subset shared by SQLite and PostgreSQL.
+- Never issue write SQL inside `GET /api/state` (`READ ONLY` transaction on PostgreSQL).
 
-`migrations/NNN_name.sql` files run once, in order, and are recorded in `schema_migrations`. A fresh database runs them all; an existing one runs only the new ones.
+## Roles & Panels
 
-- Never edit a migration that has been released. Add the next number.
-- Keep statements idempotent (`IF NOT EXISTS`) and free of semicolons inside strings or comments, because files are split on `;`.
-- SQLite and PostgreSQL share the same SQL, so stay within the common subset.
-
-## Roles and permissions
-
-| Role | Sees | Can do |
+| Role | Primary Workspace | Scope & Capabilities |
 | --- | --- | --- |
-| Owner | Everything, including private leads and the audit log | Everything, and delegates grants |
-| Manager | Leads assigned to their team, their team's rentals and tasks | Assign shared leads; approve reservations with the `approve` grant |
-| HR | Shared queue, their team's totals | Assign leads (`assign`), manage employees (`staff`) when granted |
-| Employee | Leads and tasks assigned to them | Work their own records |
+| **Owner** | Unified Executive, Support, SaaS & HR Oversight | Full visibility (including private leads, Audit Log, System Settings, KB Admin, Affiliates, DPDP Export/Erasure, Grants). |
+| **Manager** | Support Tickets, Escalations, Traders, Billing & Desks | Team-scoped traders, tickets, escalations, tasks, targets, affiliates, and deal approvals (with `approve` grant). |
+| **HR** | Dedicated HR Operations Panel | Employee directory, onboarding, attendance, leave balances & requests, team-wide task workload, documents, recognitions, announcements, HR reports. |
+| **Employee** | Dedicated Customer Support Panel | Assigned & unassigned support tickets, customer directory, Ask RiskRule & KB, Team & Messages, Requests, My Tasks, Attendance Clock-In/Out, Performance v2. |
 
-`publish` can be granted to any role. Permissions are enforced in `crm.mjs` and `operations.mjs`; the browser only hides controls (`lib/ui-model.mjs: permissions`) and is never trusted.
-
-## Browser code
+## Browser Architecture & Automated Guards
 
 ```
-lib/      pure helpers: no DOM, no shared state          (imports: lib)
-core/     state, api client, dialogs, DOM handles         (imports: lib, core)
-views/    functions that return an HTML string per page   (imports: lib, core, views)
-dialogs/  forms that open in the modal and submit actions (imports: lib, core, views, dialogs)
-app.js    composition root: routing, chrome, events       (imports: everything)
+lib/      pure helpers: constants, formatting, icons, HTML builders (imports: lib)
+core/     boot (theme + early fetch), state, api, dialog, DOM       (imports: lib, core)
+views/    HTML string builders per panel/page                       (imports: lib, core, views)
+dialogs/  modal form workflows                                      (imports: lib, core, views, dialogs)
+app.js    composition root: routing, chrome, SSE, events            (imports: everything)
 ```
 
-`test/architecture.test.mjs` enforces these import rules, forbids cycles, and checks that every import resolves. Because views are plain functions over `core/state.mjs`, `test/ui-render.test.mjs` renders every page and opens every dialog in Node for each role.
+`test/architecture.test.mjs` strictly enforces browser layer boundaries, zero import cycles, clean Node syntax across every `.mjs`/`.js` file, `<link rel="modulepreload">` completeness in `public/index.html`, and `skeletonShell()` parity.
 
-State is read through live bindings (`import { data, permission } from "../core/state.mjs"`) and changed only through `set({ ... })`. Late-bound callbacks in `core/hooks.mjs` (`refresh`, `sessionExpired`) let dialogs call back into the shell without importing it.
+## Security Controls
 
-All dynamic text goes through `safe()` (exported as `h`) before it enters HTML. The content security policy forbids inline scripts and styles, so there is no inline `style=` or `onclick=`.
-
-## Extending
-
-**Add a page**
-1. Write `views/mypage.mjs` exporting a function that returns HTML.
-2. Register it in `views/registry.mjs`, add its name to `navGroups` and `pageIntro` in `lib/constants.mjs`, and add an access rule to `accessiblePages()` in `core/state-selectors.mjs`.
-3. Add header buttons for it in `pageActions()` in `app.js`.
-
-**Add an action** (for example "archive a lead")
-1. In `crm.mjs` or `operations.mjs`, add a `case "archiveLead":` that checks permission and version, writes, and calls `log(...)`.
-2. Add a dialog in `dialogs/` that calls `saved("archiveLead", payload, "Lead archived.")` and register it in `dialogs/registry.mjs`.
-3. Add a test in `test/workflows.test.mjs` covering success, permission denial and a stale version.
-
-**Add a column or table**: create the next `migrations/NNN_*.sql`, then read it in `state()` if the browser needs it.
-
-## Security controls
-
-- Passwords: scrypt with a per-user salt, 12–256 characters, compared in constant time. Unknown emails verify against a decoy hash so timing does not reveal which accounts exist.
-- Sessions: random 256-bit tokens stored only as SHA-256 digests, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS, 12-hour lifetime, revoked on password change and deactivation.
-- Throttling: failed sign-ins are limited per address (20 per 10 minutes) and per account (8 per 10 minutes) with `Retry-After`.
-- Requests: JSON only, 1 MB limit, same-origin check on every write, host allow-list, request timeouts.
-- Static files: resolved inside `public/`, dotfiles and unknown types refused.
-- Headers: strict CSP (`default-src 'self'`, no inline script or style), `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP, and HSTS when `CRM_PUBLIC_ORIGIN` is HTTPS.
-- Data: parameterised SQL only; CSV exports neutralise spreadsheet formulas; logs never contain bodies, cookies or personal data.
-- Auditing: every state-changing action appends to `audit`.
-
-## Performance and capacity
-
-`npm run benchmark` seeds a synthetic workspace and times the snapshot (SQLite, in memory, 4 activities per lead):
-
-| Leads | `state()` median | Payload | Gzipped |
-| --- | --- | --- | --- |
-| 1,000 | 37 ms | 1.3 MB | 0.14 MB |
-| 5,000 | 187 ms | 6.4 MB | 0.70 MB |
-| 20,000 | 860 ms | 25.6 MB | 2.8 MB |
-
-What keeps this fast: indexed queries, memoised column-name conversion, one cached date formatter, gzip, and conditional polling. Comfortable range today is about **5,000 leads**. The limit is design, not hardware: the browser receives the whole permitted workspace.
-
-**Scaling path.** When a workspace outgrows that, move lists to the server: add `GET /api/leads?search=&stage=&sort=&page=` backed by the indexes in `migrations/002`, return aggregate counts for the overview and reports, and load activities per client on demand. The view and dialog structure above means only `state()` consumers (`views/`) and `core/state.mjs` change.
-
-**One process per database.** The revision counter that powers 304 responses lives in the server process. On Vercel (`VERCEL=1`) or with `CRM_MULTI_INSTANCE=1`, several processes share the database, so the snapshot tag becomes a hash of the snapshot instead: polls still get a 304 when nothing changed, and never miss a change made through another instance.
-
-**Loading path (browser).** `index.html` paints a workspace-shaped skeleton with no script, lists every module as `modulepreload` so they download in parallel, and loads `core/boot.mjs` first, which starts `GET /api/state` while the rest of the code downloads. A signed-in visit costs one API request. Requests the person waits on show a thin progress bar after 150 ms and a "slow connection" note after 5 s; reads time out after 25 s with a clear message. `test/architecture.test.mjs` fails if a module is missing from the preload list or the skeleton in `index.html` drifts from `skeletonShell()`.
-
-**Vercel.** `vercel.json` pins the function to `bom1` (Mumbai) next to the Supabase database in `ap-south-1`; every query is a network round trip, so the function and database must share a region. Change both together. Static files get the same security headers as the API. Each PostgreSQL transaction opens with one round trip (`BEGIN`, lock and `search_path` together) and `/api/state` identifies the user and builds the snapshot in one transaction.
-
-## Testing
-
-`npm test` runs everything with the built-in runner and needs no services.
-
-| File | Covers |
-| --- | --- |
-| `workflows.test.mjs`, `persistence.test.mjs` | Business rules, permissions, concurrency, offboarding |
-| `server.test.mjs`, `hardening.test.mjs`, `performance.test.mjs` | HTTP behaviour, headers, throttling, caching, migrations, backups |
-| `portal.test.mjs`, `sync.test.mjs`, `whatsapp.test.mjs` | Integrations |
-| `ui-render.test.mjs`, `clients-ui.test.mjs` | Every page and dialog per role, helpers |
-| `architecture.test.mjs` | Layering, cycles, syntax of every file |
-
-When a test is added for a bug, confirm it fails without the fix.
+- **Passwords:** per-user random salt + scrypt (12–256 chars), constant-time verification, decoy hash for unknown emails, single-use hashed password reset tokens (`POST /api/forgot-password` / `POST /api/reset-password`) with anti-enumeration, and CLI Owner recovery (`scripts/reset-owner-password.mjs`).
+- **2FA & Sessions:** optional RFC 6238 TOTP (`lib/totp.mjs`) with 6 hashed single-use recovery codes; 256-bit SHA-256 session tokens (`HttpOnly`, `SameSite=Strict`, `Secure` under HTTPS, 12-hour lifetime), device/IP tracking, and per-session revocation.
+- **Rate Limiting:** DB-backed `auth_rate_limits` throttling survives process restarts and serverless cold starts.
+- **Mutation & File Safety:** JSON-only `POST`, host allow-list, `Origin` / `Sec-Fetch-Site` checks, magic-byte validated uploads with RBAC downloads, parameterized SQL only, formula-neutralized CSV exports, and DPDP PII export/erasure.

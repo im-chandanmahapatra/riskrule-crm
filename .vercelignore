@@ -11,3 +11,6 @@ scripts/
 .git/
 .github/
 .vercel/
+public/oreo/preview.html
+public/oreo/preview.mjs
+public/oreo/preview.css

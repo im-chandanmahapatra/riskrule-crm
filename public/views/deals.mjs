@@ -13,7 +13,7 @@ export function deals() {
     withdraw: "Withdraw",
     extend: "Extend",
     release: "Release",
-    sell: "Confirm sale",
+    sell: "Confirm paid",
   };
   const rows = data.reservations.map((r) => {
     const l = lead(r.leadId),
@@ -34,9 +34,9 @@ export function deals() {
     return row([
       l
         ? `<button class="name-button" data-op="open" data-id="${h(l.id)}">${h(l.name)}</button><small>Requested ${h(date(r.createdAt))} by ${h(person(r.requester)?.name || "team member")}</small>`
-        : "Client",
-      h(labelPlot(r.plotId)) + "<small>" + h(plot(r.plotId)?.code || "") + "</small>",
-      badge(r.status),
+        : "Trader",
+      h(labelPlot(r.plotId)) + '<small class="mono-code">' + h(plot(r.plotId)?.code || "") + "</small>",
+      badge(r.status === "Sold" ? "Confirmed" : r.status),
       date(r.reviewDate) + (reviewDue ? "<small>Review due</small>" : ""),
       '<div class="actions">' +
         acts
@@ -57,28 +57,28 @@ export function deals() {
     ]);
   });
   const pipeline = data.leads.filter((l) =>
-    ["Qualified", "Visit scheduled", "Offer", "Won"].includes(l.stage),
+    ["Qualified", "Demo scheduled", "Proposal", "Won"].includes(l.stage),
   );
   const count = (s) => data.reservations.filter((r) => r.status === s).length;
   return (
     summaryStrip([
       ["Pending approval", count("Pending")],
-      ["Reserved", count("Approved")],
-      ["Sold", count("Sold")],
+      ["Reserved / Held", count("Approved")],
+      ["Confirmed", count("Sold")],
       ["In pipeline", pipeline.filter((l) => l.stage !== "Won").length],
     ]) +
-    `<section class="panel"><h2>Reservations</h2>${table(["Client", "Plot", "Status", "Review date", "Actions"], rows.slice(0, visibleRows("reservations")), "Reservation requests from client records appear here.")}${showMore("reservations", rows.length)}</section><section class="panel"><h2>Sales pipeline</h2>${table(
-      ["Client", "Plot", "Stage", "Assigned to", ""],
+    `<section class="panel"><h2>Approval requests</h2>${table(["Trader", "Plan", "Status", "Review date", "Actions"], rows.slice(0, visibleRows("reservations")), "Upgrade and prop-desk approval requests from trader records appear here.")}${showMore("reservations", rows.length)}</section><section class="panel"><h2>Upgrade pipeline</h2>${table(
+      ["Trader", "Plan", "Stage", "Assigned to", ""],
       pipeline.slice(0, visibleRows("pipeline")).map((l) =>
         row([
           h(l.name),
           h(labelPlot(l.plotId)),
           badge(l.stage),
           personCell(l.assigneeId),
-          btn("Open client", "open", l.id, "ghost"),
+          btn("Open trader", "open", l.id, "ghost"),
         ]),
       ),
-      "Qualified enquiries and deals appear here.",
+      "Qualified traders and upgrade deals appear here.",
     )}${showMore("pipeline", pipeline.length)}</section>`
   );
 }
@@ -88,7 +88,7 @@ export function inventory() {
     let delivery = "Awaiting approval";
     if (p.publishedVersion != null) {
       if (p.deliveredVersion === p.publishedVersion) delivery = "Delivered";
-      else if (!data.portalEnabled) delivery = "Portal disconnected";
+      else if (!data.portalEnabled) delivery = "Site disconnected";
       else delivery = p.externalId ? "Awaiting delivery" : "Mapping required";
     }
     const stale =
@@ -99,12 +99,22 @@ export function inventory() {
         ? btn(stale || p.publishedVersion == null ? "Publish" : "Republish", "publish", p.id, stale ? true : false)
         : "",
     ];
+    const capacity =
+      p.planType === "limited"
+        ? '<span class="mono-code">' +
+          h(p.seatsUsed || 0) +
+          " / " +
+          h(p.seatLimit ?? 1) +
+          " seats</span>"
+        : "Unlimited" +
+          (p.seatsUsed ? "<small>" + h(p.seatsUsed) + " confirmed</small>" : "");
     return row([
-      "<strong>" + h(p.name) + "</strong><small>" + h(p.code) + "</small>",
-      money(p.price),
-      badge(p.status),
+      "<strong>" + h(p.name) + '</strong><small class="mono-code">' + h(p.code) + "</small>",
+      '<span class="mono-code">' + money(p.price) + "</span>",
+      capacity,
+      badge(p.status === "Sold" ? "Allocated" : p.status),
       p.publishedStatus
-        ? h(p.publishedStatus) +
+        ? h(p.publishedStatus === "Sold" ? "Allocated" : p.publishedStatus) +
           "<small>" +
           money(p.publishedPrice) +
           (stale ? " · changes not yet published" : "") +
@@ -116,40 +126,39 @@ export function inventory() {
   });
   return (
     summaryStrip(
-      ["Available", "Reserved", "Sold"]
-        .map((status) => [
-          status,
-          data.plots.filter((p) => p.status === status).length,
-        ])
-        .concat([
-          [
-            "Available value",
-            money(
-              data.plots
-                .filter((p) => p.status === "Available")
-                .reduce((s, p) => s + p.price, 0),
-            ),
-          ],
-        ]),
+      [
+        ["Available", data.plots.filter((p) => p.status === "Available").length],
+        ["Held", data.plots.filter((p) => p.status === "Reserved").length],
+        ["Allocated", data.plots.filter((p) => p.status === "Sold").length],
+        [
+          "Active catalog value",
+          money(
+            data.plots
+              .filter((p) => p.status === "Available")
+              .reduce((s, p) => s + p.price, 0),
+          ),
+        ],
+      ],
     ) +
-    '<section class="panel"><h2>Plot register</h2>' +
+    '<section class="panel"><h2>Plan catalog</h2>' +
     (records.length
       ? table(
           [
-            "Plot",
+            "Plan",
             "Price",
+            "Capacity",
             "Internal status",
-            "Approved listing",
-            "Portal delivery",
+            "Approved on site",
+            "Website sync",
             "Actions",
           ],
           records.slice(0, visibleRows("plots", 100)),
         ) +
         showMore("plots", records.length, 100)
       : empty(
-          "Add plots one at a time or import a CSV.",
-          "No plots yet",
-          permission.owner ? btn("Add plot", "plot", "", true, "plus") : "",
+          "Add RiskRule plans one at a time or import a CSV.",
+          "No plans yet",
+          permission.owner ? btn("Add plan", "plot", "", true, "plus") : "",
         )) +
     "</section>"
   );

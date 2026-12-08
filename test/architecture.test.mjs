@@ -8,6 +8,8 @@ import { spawnSync } from "node:child_process";
    Keeping this one-directional is what keeps modules reusable and the codebase easy to change. */
 const publicRoot = resolve("public");
 const allowed = {
+  oreo: ["oreo", "vendor", "lib"],
+  vendor: ["vendor"],
   lib: ["lib"],
   core: ["lib", "core"],
   views: ["lib", "core", "views"],
@@ -81,7 +83,7 @@ test("pure helpers stay free of the DOM and shared state", () => {
 });
 
 test("server modules do not import browser code", () => {
-  for (const file of ["server.mjs", "crm.mjs", "operations.mjs", "store.mjs"]) {
+  for (const file of ["server.mjs", "crm.mjs", "operations.mjs", "support.mjs", "tickets.mjs", "messaging.mjs", "assistant.mjs", "hr.mjs", "owner.mjs", "riskrule-webhook.mjs", "store.mjs"]) {
     const code = readFileSync(file, "utf8");
     assert.ok(!/from\s+"\.\/public\//.test(code), file + " imports browser code");
   }

@@ -43,8 +43,8 @@ test("saves the original enquiry in the shared inbox once and publishes only app
   const [lead] = await sql("SELECT * FROM leads");
   assert.equal(lead.private, 0);
   assert.equal(lead.assigneeId, null);
-  assert.equal(lead.source, "Website");
-  assert.equal(lead.nextAction, "Contact buyer");
+  assert.equal(lead.source, "riskrule.in");
+  assert.equal(lead.nextAction, "Onboard trader");
   assert.ok(lead.due);
   assert.equal(lead.plotId, "crm-8");
   assert.equal(lead.interest, enquiry.interest);

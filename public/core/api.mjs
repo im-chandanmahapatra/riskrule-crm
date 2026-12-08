@@ -73,6 +73,30 @@ export async function api(path, body, { conditional = false, early = null } = {}
   }
 }
 
-export function command(action, fields) {
-  return api("action", { action, ...fields });
+export async function command(action, fields) {
+  const result=await api("action", { action, ...fields });
+  if(action==='taskStatus'&&result.taskCompleted===true)window.dispatchEvent(new CustomEvent('crm:task-completed',{detail:{id:fields.id}}));
+  return result;
+}
+
+export function uploadAttachment(ownerKind, ownerId, file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read the selected file."));
+    reader.onload = async () => {
+      try {
+        const result = await api("attachments", {
+          ownerKind,
+          ownerId,
+          filename: file.name,
+          mimeType: file.type || "application/octet-stream",
+          base64: String(reader.result || ""),
+        });
+        resolve(result);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    reader.readAsDataURL(file);
+  });
 }

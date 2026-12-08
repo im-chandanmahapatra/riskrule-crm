@@ -1,5 +1,5 @@
 {
-  "name": "land-sales-crm",
+  "name": "riskrulecrm",
   "version": "1.1.0",
   "private": true,
   "type": "module",
@@ -10,12 +10,19 @@
     "start": "node --env-file-if-exists=.env server.mjs",
     "dev": "node --watch --env-file-if-exists=.env server.mjs",
     "demo": "node server.mjs --demo",
+    "demo:oreo": "node --env-file-if-exists=.env scripts/oreo-local.mjs",
     "test": "node --test",
     "test:coverage": "node --test --experimental-test-coverage",
+    "test:e2e": "node scripts/browser-e2e.mjs",
+    "test:oreo": "node --test test/oreo.test.mjs",
+    "test:oreo-browser": "node scripts/oreo-browser.mjs",
+    "build:oreo": "node scripts/build-oreo-assets.mjs",
     "backup": "node scripts/backup.mjs",
-    "benchmark": "node scripts/benchmark.mjs"
+    "benchmark": "node scripts/benchmark.mjs",
+    "reset-owner-password": "node scripts/reset-owner-password.mjs"
   },
   "dependencies": {
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "three": "0.180.0"
   }
 }

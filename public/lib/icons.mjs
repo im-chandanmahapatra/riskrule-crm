@@ -33,9 +33,38 @@ export const icons = {
   chat: "M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12",
   edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
   history: "M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2",
+  sun: "M12 4V2m0 20v-2m8-8h2M2 12h2m13.7-5.7 1.4-1.4M4.9 19.1l1.4-1.4m11.4 0 1.4 1.4M4.9 4.9l1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8",
+  ticket: "M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2 2 0 1 0 0 4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 1 0 0-4m10-4v2m0 4v2m0 4v2",
+  sparkle: "M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.5l-1.9-5.4L5 10.2l5.1-1.9zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z",
+  book: "M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22zM4 5.5V20M8 7h8M8 11h6",
+  settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6m7.4-2.1 1.6-1-1.4-2.4-1.8.4a6 6 0 0 0-1.5-.9L16 7.2h-2.8l-.3 1.8a6 6 0 0 0-1.5.9l-1.8-.4-1.4 2.4 1.6 1a6 6 0 0 0 0 1.8l-1.6 1 1.4 2.4 1.8-.4a6 6 0 0 0 1.5.9l.3 1.8H16l.3-1.8a6 6 0 0 0 1.5-.9l1.8.4 1.4-2.4-1.6-1a6 6 0 0 0 0-1.8",
+  performance: "M3 17l6-6 4 4 8-8M15 7h6v6",
+  send: "M22 2 11 13M22 2l-7 20-4-9-9-4z",
+  lock: "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4",
+  escalate: "M12 19V5m-6 6 6-6 6 6M4 21h16",
+  megaphone: "M3 11v2a1 1 0 0 0 1 1h2l4 5h2v-6l7 2V7l-7 2H4a1 1 0 0 0-1 1z",
+  collapse: "M15 18l-6-6 6-6M4 4v16",
+  expand: "M9 18l6-6-6-6M20 4v16",
+  copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  mail: "M4 6h16v12H4zM4 7l8 6 8-6",
+  paperclip: "M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5",
+  clock: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20m0-14v4l3 2",
+  star: "M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21 7 14.2 2 9.3l6.9-1z",
+  clipboard: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 5h6M9 12h6M9 16h4",
+  shield: "M12 3l8 4v5c0 5-3.4 9.3-8 10.5C7.4 21.3 4 17 4 12V7z",
+  award: "M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12m-4 0-1 7 5-3 5 3-1-7",
+  file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6",
+  note: "M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2m10 18v-6h6M8 8h8M8 12h5",
+  undo: "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11",
+  redo: "M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13",
+  trash: "M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14M10 11v6M14 11v6",
+  briefcase: "M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2m4 0V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
+  layers: "M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5",
 };
 
-export function icon(key) {
-  return `<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[key] || icons.overview}"/></svg>`;
+export function icon(key, size = 18) {
+  const s = Number(size) || 18;
+  return `<svg class="rr-icon" aria-hidden="true" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[key] || icons.overview}"/></svg>`;
 }
 

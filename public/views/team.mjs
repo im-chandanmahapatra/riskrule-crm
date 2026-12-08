@@ -7,7 +7,7 @@ export const grantLabels = {
   assign: "Assigns leads",
   staff: "Manages staff",
   approve: "Approves deals",
-  publish: "Publishes listings",
+  publish: "Publishes plans",
 };
 
 export function team() {

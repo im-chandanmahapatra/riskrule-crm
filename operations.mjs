@@ -10,7 +10,7 @@ import {
   checkVersion,
 } from "./validation.mjs";
 
-const metrics = ["Call", "Follow-up", "Site visit", "Closed sale"];
+const metrics = ["Call", "Follow-up", "Product demo", "Closed sale"];
 const taskStatuses = ["Open", "In progress", "Done"];
 const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 const managesProperties = (me) => ["Owner", "Manager"].includes(me.role);
@@ -33,7 +33,7 @@ function monthIndex(value) {
   return Number(value.slice(0, 4)) * 12 + Number(value.slice(5, 7)) - 1;
 }
 function installment(lease, period) {
-  if (!monthPattern.test(period)) fail("Choose a valid rent month.");
+  if (!monthPattern.test(period)) fail("Choose a valid billing month.");
   const [year, month] = period.split("-").map(Number);
   const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const due =
@@ -99,14 +99,14 @@ export async function operationsState(q, me) {
     );
   }
   const peopleFilter = (teamWide) =>
-    owner
+    owner || me.role === "HR"
       ? ["", []]
       : teamWide
         ? [" WHERE s.team=?", [me.team]]
         : [" WHERE s.id=?", [me.id]];
   const [taskScope, taskArgs] = peopleFilter(manager);
   const tasks = await q(
-    "SELECT t.*, s.name AS assignee_name, c.name AS creator_name,p.name AS property_name FROM tasks t JOIN staff s ON s.id=t.assignee_id JOIN staff c ON c.id=t.creator_id LEFT JOIN properties p ON p.id=t.property_id" +
+    "SELECT t.*, s.name AS assignee_name, c.name AS creator_name, p.name AS property_name, st.ticket_number AS ticket_number, l.name AS lead_name FROM tasks t JOIN staff s ON s.id=t.assignee_id JOIN staff c ON c.id=t.creator_id LEFT JOIN properties p ON p.id=t.property_id LEFT JOIN support_tickets st ON st.id=t.ticket_id LEFT JOIN leads l ON l.id=t.lead_id" +
       taskScope +
       " ORDER BY t.due,t.title",
     ...taskArgs,
@@ -189,14 +189,14 @@ export async function changeOperation(q, me, users, x, log) {
   async function property(id) {
     requireAccess(managesProperties(me));
     const [p] = await q("SELECT * FROM properties WHERE id=?", id || "");
-    if (!p) fail("Property unavailable.", 404);
+    if (!p) fail("Account unavailable.", 404);
     requireAccess(sameTeam(me, p));
     return p;
   }
   async function getLease(id) {
     requireAccess(managesProperties(me));
     const [l] = await q("SELECT * FROM leases WHERE id=?", id || "");
-    if (!l) fail("Lease unavailable.", 404);
+    if (!l) fail("Subscription unavailable.", 404);
     await property(l.propertyId);
     return l;
   }
@@ -209,8 +209,8 @@ export async function changeOperation(q, me, users, x, log) {
   switch (x.action) {
     case "property": {
       requireAccess(managesProperties(me));
-      const name = required(x.name, "Property name"),
-        address = required(x.address, "Address"),
+      const name = required(x.name, "Account name"),
+        address = required(x.address, "Desk notes"),
         team = owner ? required(x.team, "Managing team") : me.team;
       const id = x.id || randomUUID();
       if (x.id) {
@@ -231,18 +231,18 @@ export async function changeOperation(q, me, users, x, log) {
           address,
           team,
         );
-      await log(q, me, "Saved rental property", name);
+      await log(q, me, "Saved managed account", name);
       return { id };
     }
     case "lease": {
       const p = await property(x.propertyId),
-        tenant = required(x.tenant, "Tenant"),
-        contact = required(x.contact, "Tenant contact");
-      const start = fullDate(x.start, "Lease start"),
-        end = fullDate(x.end, "Lease end"),
+        tenant = required(x.tenant, "Subscriber"),
+        contact = required(x.contact, "Subscriber contact");
+      const start = fullDate(x.start, "Subscription start"),
+        end = fullDate(x.end, "Subscription end"),
         rent = amountInPaise(x.rent);
       if (start > end || monthIndex(end) - monthIndex(start) > 600)
-        fail("Choose a valid lease term of up to 50 years.");
+        fail("Choose a valid subscription term of up to 50 years.");
       if (
         (
           await q(
@@ -253,7 +253,7 @@ export async function changeOperation(q, me, users, x, log) {
           )
         ).length
       )
-        fail("This property already has a lease covering these dates.", 409);
+        fail("This account already has a subscription covering these dates.", 409);
       const id = randomUUID();
       await q(
         "INSERT INTO leases(id,property_id,tenant,contact,start_date,end_date,rent) VALUES(?,?,?,?,?,?,?)",
@@ -347,7 +347,7 @@ export async function changeOperation(q, me, users, x, log) {
         fail("Payment exceeds the remaining rent for this period.", 409);
       const id = randomUUID();
       await q(
-        "INSERT INTO payments VALUES(?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO payments(id,lease_id,period,paid_on,amount,reference,request_id,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
         id,
         l.id,
         period,
@@ -391,6 +391,11 @@ export async function changeOperation(q, me, users, x, log) {
       const title = required(x.title, "Task"),
         description = str(x.description, 2500),
         due = fullDate(x.due, "Due date");
+      const priority = ["Low", "Medium", "High"].includes(x.priority)
+        ? x.priority
+        : "Medium";
+      const ticketId = x.ticketId || null;
+      const leadId = x.leadId || null;
       let propertyId = x.propertyId || null;
       if (propertyId) {
         const p = await property(propertyId);
@@ -408,12 +413,15 @@ export async function changeOperation(q, me, users, x, log) {
         );
         checkVersion(t, x.version);
         await q(
-          "UPDATE tasks SET title=?,description=?,due=?,assignee_id=?,property_id=?,version=version+1 WHERE id=?",
+          "UPDATE tasks SET title=?,description=?,due=?,assignee_id=?,property_id=?,priority=?,ticket_id=?,lead_id=?,version=version+1 WHERE id=?",
           title,
           description,
           due,
           member.id,
           propertyId,
+          priority,
+          ticketId,
+          leadId,
           id,
         );
         await log(
@@ -426,7 +434,7 @@ export async function changeOperation(q, me, users, x, log) {
         );
       } else {
         await q(
-          "INSERT INTO tasks(id,title,description,due,assignee_id,creator_id,property_id) VALUES(?,?,?,?,?,?,?)",
+          "INSERT INTO tasks(id,title,description,due,assignee_id,creator_id,property_id,priority,ticket_id,lead_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
           id,
           title,
           description,
@@ -434,6 +442,9 @@ export async function changeOperation(q, me, users, x, log) {
           member.id,
           me.id,
           propertyId,
+          priority,
+          ticketId,
+          leadId,
         );
         await log(q, me, "Assigned task", title, me.name, member.name);
       }
@@ -455,7 +466,7 @@ export async function changeOperation(q, me, users, x, log) {
         t.id,
       );
       await log(q, me, "Changed task status", t.title, t.status, x.status);
-      return {};
+      return {taskCompleted:t.status!=='Done'&&x.status==='Done'};
     }
     case "target": {
       requireAccess(managesTargets(me));

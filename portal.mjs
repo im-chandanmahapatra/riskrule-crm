@@ -202,7 +202,7 @@ export function createPortal(env = process.env, dependencies = {}) {
       select: [lc.version, lc.price, lc.status].join(","),
     });
     if (rows.length !== 1)
-      throw new Error("Verify the live plot mapping and connector permissions");
+      throw new Error("Verify the riskrule.in plan mapping and connector permissions");
     const row = rows[0];
     const remoteVersion = Number(row[lc.version]);
     if (remoteVersion > version) return "superseded";

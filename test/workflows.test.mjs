@@ -199,7 +199,13 @@ test("private lead transfers revoke prior team access and retain assignment trai
 test("one pending request blocks others, review is required, publication is explicit", async (t) => {
   const { owner, run, view } = await fixture(t);
   const plot = (
-    await run(owner, "savePlot", { code: "A1", name: "Hill plot", price: 100 })
+    await run(owner, "savePlot", {
+      code: "A1",
+      name: "Single seat desk",
+      price: 100,
+      planType: "limited",
+      seatLimit: 1,
+    })
   ).id;
   const lead = (
     await run(owner, "createLead", {
@@ -257,11 +263,12 @@ test("review, extend, release, withdraw and decline preserve plot availability",
     timeZone: "Asia/Kolkata",
   });
   await decision(id, "approve", today);
-  assert.ok(
-    (await view(owner)).notifications.some((n) =>
-      n.message.includes("review due"),
-    ),
+  const reviewNotice = (await view(owner)).notifications.find((n) =>
+    n.message.includes("review due"),
   );
+  assert.ok(reviewNotice);
+  assert.equal(reviewNotice.kind, "page");
+  assert.equal(reviewNotice.page, "Subscriptions");
   await decision(id, "extend", "2099-12-31");
   assert.equal((await view(owner)).reservations[0].reviewDate, "2099-12-31");
   await decision(id, "release");
@@ -269,6 +276,70 @@ test("review, extend, release, withdraw and decline preserve plot availability",
   for (const action of ["withdraw", "decline"])
     await decision((await request()).id, action);
   assert.equal((await view(owner)).plots[0].status, "Available");
+});
+test("unlimited SaaS plans allow multiple concurrent buyers and remain Available", async (t) => {
+  const { owner, run, view } = await fixture(t);
+  const planId = (
+    await run(owner, "savePlot", {
+      code: "RR-PRO-Y",
+      name: "RiskRule Pro Annual",
+      price: 8999,
+      planType: "unlimited",
+    })
+  ).id;
+  const t1 = (
+    await run(owner, "createLead", { name: "Trader One", phone: "+919800000001" })
+  ).id;
+  const t2 = (
+    await run(owner, "createLead", { name: "Trader Two", phone: "+919800000002" })
+  ).id;
+  const r1 = (await run(owner, "reserve", { leadId: t1, plotId: planId })).id;
+  const r2 = (await run(owner, "reserve", { leadId: t2, plotId: planId })).id;
+  await run(owner, "reservation", { id: r1, decision: "approve", reviewDate: "2099-10-01" });
+  await run(owner, "reservation", { id: r2, decision: "approve", reviewDate: "2099-10-01" });
+  await run(owner, "reservation", { id: r1, decision: "sell", amount: 8999 });
+  await run(owner, "reservation", { id: r2, decision: "sell", amount: 8499 });
+  const snap = await view(owner);
+  const plan = snap.plots.find((p) => p.id === planId);
+  assert.equal(plan.status, "Available");
+  assert.equal(plan.seatsUsed, 2);
+  assert.equal(snap.sales.length, 2);
+});
+test("limited multi-seat plans enforce seat caps and reopen on release", async (t) => {
+  const { owner, run, view } = await fixture(t);
+  const planId = (
+    await run(owner, "savePlot", {
+      code: "RR-COHORT-2",
+      name: "Prop Cohort · 2 Seats",
+      price: 24999,
+      planType: "limited",
+      seatLimit: 2,
+    })
+  ).id;
+  const ids = [];
+  for (let i = 1; i <= 3; i++) {
+    ids.push(
+      (await run(owner, "createLead", { name: "Desk " + i, phone: "+91970000000" + i })).id,
+    );
+  }
+  const r1 = (await run(owner, "reserve", { leadId: ids[0], plotId: planId })).id;
+  const r2 = (await run(owner, "reserve", { leadId: ids[1], plotId: planId })).id;
+  await assert.rejects(
+    run(owner, "reserve", { leadId: ids[2], plotId: planId }),
+    /no remaining seat allocations/i,
+  );
+  await run(owner, "reservation", { id: r1, decision: "approve", reviewDate: "2099-10-01" });
+  await run(owner, "reservation", { id: r2, decision: "approve", reviewDate: "2099-10-01" });
+  assert.equal((await view(owner)).plots[0].status, "Reserved");
+  await run(owner, "reservation", { id: r2, decision: "release" });
+  assert.equal((await view(owner)).plots[0].status, "Available");
+  const r3 = (await run(owner, "reserve", { leadId: ids[2], plotId: planId })).id;
+  await run(owner, "reservation", { id: r1, decision: "sell", amount: 24999 });
+  await run(owner, "reservation", { id: r3, decision: "approve", reviewDate: "2099-10-01" });
+  await run(owner, "reservation", { id: r3, decision: "sell", amount: 24999 });
+  const finalPlan = (await view(owner)).plots[0];
+  assert.equal(finalPlan.status, "Sold");
+  assert.equal(finalPlan.seatsUsed, 2);
 });
 test("import preview leaves data untouched and invalid import rolls back earlier rows", async (t) => {
   const { owner, run, view } = await fixture(t);
@@ -321,7 +392,7 @@ test("closing a reservation without a sale returns the deal to Qualified", async
   const { id } = await run(owner, "reserve", { leadId, plotId });
   const stageOf = async () =>
     (await view(owner)).leads.find((l) => l.id === leadId).stage;
-  assert.equal(await stageOf(), "Offer");
+  assert.equal(await stageOf(), "Proposal");
   await run(owner, "reservation", { id, decision: "decline" });
   assert.equal(await stageOf(), "Qualified");
   const second = await run(owner, "reserve", { leadId, plotId });

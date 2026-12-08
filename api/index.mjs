@@ -14,6 +14,15 @@ function allowedVercelHosts() {
   );
 }
 
+export function resolveServerlessLocation(env = process.env) {
+  if (env.VERCEL === "1" && !env.DATABASE_URL) {
+    throw new Error(
+      "DATABASE_URL is required when deploying RiskRule CRM on Vercel.",
+    );
+  }
+  return env.DATABASE_URL || env.CRM_DATABASE_FILE || "/tmp/crm.sqlite";
+}
+
 function getApp(req) {
   if (!appPromise) {
     const host =
@@ -26,8 +35,7 @@ function getApp(req) {
       CRM_PUBLIC_ORIGIN:
         process.env.CRM_PUBLIC_ORIGIN || (host ? `https://${host}` : undefined),
     };
-    const location =
-      runtimeEnv.DATABASE_URL || runtimeEnv.CRM_DATABASE_FILE || "/tmp/crm.sqlite";
+    const location = resolveServerlessLocation(runtimeEnv);
     const logger = createLogger({ level: runtimeEnv.CRM_LOG_LEVEL || "info" });
     appPromise = makeServer({ location, env: runtimeEnv, logger }).catch((err) => {
       appPromise = undefined;

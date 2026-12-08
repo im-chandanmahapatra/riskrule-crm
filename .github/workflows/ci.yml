@@ -3,7 +3,7 @@ on:
   push:
   pull_request:
 jobs:
-  test:
+  test-sqlite:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,3 +14,30 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: node scripts/benchmark.mjs 2000 3
+  test-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: riskrule
+          POSTGRES_PASSWORD: riskrule_ci_password
+          POSTGRES_DB: riskrule_crm_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://riskrule:riskrule_ci_password@127.0.0.1:5432/riskrule_crm_test
+      CRM_DB_SCHEMA: riskrule_crm_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test

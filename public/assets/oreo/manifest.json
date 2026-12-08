@@ -1,0 +1,24 @@
+{
+  "status": "oreo-nova-v5-locked-reference",
+  "version": 5,
+  "three": "0.180.0",
+  "bytes": 512960,
+  "triangles": 19216,
+  "meshes": 12,
+  "rig": "articulated neck, head, torso and side movement modules matching Oreo Nova reference",
+  "clips": [
+    "wave",
+    "nod",
+    "thinking",
+    "point",
+    "celebrate",
+    "concerned",
+    "stretch",
+    "curious",
+    "surprised",
+    "happy",
+    "lookAround",
+    "wakeup"
+  ],
+  "sha256": "5573defcaf639b67b148c586b065b3ecfcfe9bf8ed61d2e5869060e25e4badd1"
+}

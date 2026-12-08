@@ -10,7 +10,7 @@ async function saveEnquiry(db, record) {
     const rows = await query(
       `INSERT INTO leads
         (id,name,email,phone,source,source_id,private,plot_id,stage,next_action,due,interest,message,created_at)
-       VALUES (?,?,?,?,'Website',?,0,?,'New enquiry','Contact buyer',?,?,?,?)
+       VALUES (?,?,?,?,'riskrule.in',?,0,?,'New enquiry','Onboard trader',?,?,?,?)
        ON CONFLICT(source_id) DO NOTHING RETURNING id`,
       randomUUID(),
       record.name,
@@ -55,7 +55,7 @@ export function createSync(db, portal) {
     );
     for (const plot of pending) {
       try {
-        if (!plot.externalId) throw new Error("Missing live plot mapping");
+        if (!plot.externalId) throw new Error("Missing riskrule.in plan mapping");
         const result = await portal.publishListing({
           plotId: plot.externalId,
           version: plot.publishedVersion,

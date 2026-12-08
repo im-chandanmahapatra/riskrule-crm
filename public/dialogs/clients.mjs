@@ -13,7 +13,7 @@ import { dayKey } from "../lib/ui-model.mjs";
 
 export function createDialog() {
   const fields =
-    inputField("Client name", "name", "", "text", 'required maxlength="150"') +
+    inputField("Trader name", "name", "", "text", 'required maxlength="150"') +
     inputField(
       "Phone",
       "phone",
@@ -26,12 +26,12 @@ export function createDialog() {
     selectField(
       "Source",
       "source",
-      ["Walk-in", "WhatsApp", "Referral", "Portal", "Website", "Owner", "Other"].map(
+      ["riskrule.in", "Referral (/r/)", "WhatsApp", "Prop Desk", "Webinar", "Direct", "Other"].map(
         (x) => [x, x],
       ),
     ) +
     selectField(
-      "Plot interest",
+      "Plan interest",
       "plotId",
       plotOptions(),
       "",
@@ -39,15 +39,15 @@ export function createDialog() {
     ) +
     inputField("Next action", "nextAction", "First contact", "text", 'maxlength="250"') +
     inputField("Follow-up date", "due", dayKey(), "date") +
-    textField("Buyer preferences", "interest") +
+    textField("Trading profile & broker", "interest") +
     (permission.owner
       ? checkField("Keep private until assigned", "private", false, true)
       : "");
   showDialog(
-    "Add client",
+    "Add trader",
     '<div class="form-grid">' + fields + "</div>",
     async (f, form) => {
-      if (!f.name.trim()) throw new Error("Enter the client’s name.");
+      if (!f.name.trim()) throw new Error("Enter the trader’s name.");
       if (!f.email.trim() && !f.phone.trim())
         throw new Error("Enter a phone number or email address.");
       const { confirmDuplicate, ...rest } = f;
@@ -62,14 +62,14 @@ export function createDialog() {
       }
       dialog.close();
       await hooks.refresh();
-      toast("Client added.");
+      toast("Trader added.");
     },
-    "Add client",
+    "Add trader",
   );
 }
 
-/* Shows existing records with the same phone or email inside the Add client form.
-   Saving again adds the client anyway; editing the phone or email clears the warning. */
+/* Shows existing records with the same phone or email inside the Add trader form.
+   Saving again adds the trader anyway; editing the phone or email clears the warning. */
 function showMatches(form, matches) {
   const shown = matches.filter((m) => m.visible);
   const hidden = matches.length - shown.length;
@@ -77,18 +77,18 @@ function showMatches(form, matches) {
     shown
       .map(
         (m) =>
-          `<li><div><strong>${h(m.name)}</strong><small>${h(m.stage)} · ${h(m.assignee)}</small></div>${btn("Open client", "open", m.id, "ghost")}</li>`,
+          `<li><div><strong>${h(m.name)}</strong><small>${h(m.stage)} · ${h(m.assignee)}</small></div>${btn("Open trader", "open", m.id, "ghost")}</li>`,
       )
       .join("") +
     (hidden
-      ? `<li><div><small>${hidden === 1 ? "1 matching client is" : hidden + " matching clients are"} handled by another team. Check with your manager before adding.</small></div></li>`
+      ? `<li><div><small>${hidden === 1 ? "1 matching trader is" : hidden + " matching traders are"} handled by another team. Check with your manager before adding.</small></div></li>`
       : "");
   form.querySelector(".match-note")?.remove();
   form
     .querySelector(".form-error")
     .insertAdjacentHTML(
       "beforebegin",
-      `<div class="match-note" role="status">${icon("alert")}<div><strong>This client may already exist</strong><p>The same phone number or email is on ${matches.length === 1 ? "this record" : "these records"}. Open it to continue the conversation, or add a new client anyway.</p><ul>${items}</ul><input type="hidden" name="confirmDuplicate" value="1"></div></div>`,
+      `<div class="match-note" role="status">${icon("alert")}<div><strong>This trader may already exist</strong><p>The same phone number or email is on ${matches.length === 1 ? "this record" : "these records"}. Open it to continue the conversation, or add a new trader anyway.</p><ul>${items}</ul><input type="hidden" name="confirmDuplicate" value="1"></div></div>`,
     );
   form.querySelector(".match-note").scrollIntoView({ block: "nearest" });
   const submit = form.querySelector('[type="submit"]');
@@ -96,7 +96,7 @@ function showMatches(form, matches) {
   const reset = (event) => {
     if (!["phone", "email"].includes(event.target.name)) return;
     form.querySelector(".match-note")?.remove();
-    submit.textContent = "Add client";
+    submit.textContent = "Add trader";
     form.removeEventListener("input", reset);
   };
   form.addEventListener("input", reset);
@@ -117,7 +117,7 @@ export function activityDialog(id) {
       l.stage,
     ) +
     selectField(
-      "Plot interest",
+      "Plan interest",
       "plotId",
       plotOptions(),
       l.plotId,
@@ -137,8 +137,8 @@ export function activityDialog(id) {
       "</div>",
     (f) => {
       if (!f.note.trim()) throw new Error("Add a short note about this activity.");
-      if (["Offer", "Visit scheduled"].includes(f.stage) && !f.plotId)
-        throw new Error("Select a plot for site visits and offers.");
+      if (["Proposal", "Demo scheduled"].includes(f.stage) && !f.plotId)
+        throw new Error("Select a plan for scheduled demos and proposals.");
       return saved(
         "activity",
         { ...f, leadId: id, version: l.version },
@@ -229,21 +229,21 @@ export function historyDialog(id) {
 export function editContactDialog(id) {
   const l = lead(id);
   showDialog(
-    "Edit contact",
+    "Edit trader",
     '<div class="form-grid">' +
-      inputField("Client name", "name", l.name, "text", 'required maxlength="150"') +
+      inputField("Trader name", "name", l.name, "text", 'required maxlength="150"') +
       inputField("Phone with country code", "phone", l.phone, "tel", 'maxlength="60"') +
       inputField("Email", "email", l.email, "email") +
-      textField("Buyer preferences", "interest", l.interest) +
+      textField("Trading profile & broker", "interest", l.interest) +
       "</div>",
     (f) => {
-      if (!f.name.trim()) throw new Error("Enter the client’s name.");
+      if (!f.name.trim()) throw new Error("Enter the trader’s name.");
       if (!f.email.trim() && !f.phone.trim())
         throw new Error("Enter a phone number or email address.");
       return saved(
         "editContact",
         { ...f, leadId: id, version: l.version },
-        "Contact updated.",
+        "Trader contact updated.",
       );
     },
   );
