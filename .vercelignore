@@ -7,7 +7,8 @@ backups/
 *.log
 coverage/
 test/
-scripts/
+scripts/*
+!scripts/build-frontend.mjs
 .git/
 .github/
 .vercel/
