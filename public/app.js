@@ -151,7 +151,7 @@ hooks.loading = (delta) => {
   const page = document.documentElement;
   if (inflight > 0 && !showTimer) {
     showTimer = setTimeout(() => page.classList.add("is-loading"), 150);
-    slowTimer = setTimeout(() => page.classList.add("is-slow"), 5000);
+    slowTimer = setTimeout(() => page.classList.add("is-slow"), 10000);
   } else if (inflight === 0) {
     clearTimeout(showTimer);
     clearTimeout(slowTimer);

@@ -31,7 +31,7 @@ pending.catch(() => {}); // the app reports failures when it reads the result
 
 const slowTimer = setTimeout(
   () => document.documentElement.classList.add("slow-boot"),
-  4000,
+  10000,
 );
 
 /* Hands the early response to the app once; later calls fetch normally. */

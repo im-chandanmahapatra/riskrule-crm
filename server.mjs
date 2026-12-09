@@ -394,6 +394,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
       const oreo = createCompanion({ db, env, identify });
       if (path.startsWith('/api/oreo/')) {
         if (env.OREO_ENABLED === '0' || ((env.VERCEL || env.NODE_ENV === 'production') && env.OREO_ENABLED !== '1')) fail('Companion is disabled.', 404);
+        if (!token) fail("Please sign in.", 401);
         await db.tx(identify, { readOnly: true });
         await oreo.checkDatabase();
         if (req.method === 'GET' && path === '/api/oreo/preferences') return send(200, {...await oreo.preferences(), capabilities:{three:env.OREO_3D_ENABLED!=='0',voice:false}});
@@ -407,6 +408,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
           ),
         });
       if (req.method === "GET" && path === "/api/events") {
+        if (!token) fail("Please sign in.", 401);
         const user = await db.tx(identify, { readOnly: true });
         if (multiInstance) return send(200, { mode: "polling" });
         events.subscribe(res, user.id);
@@ -564,6 +566,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
         return send(200, result);
       }
       if (req.method === "GET" && path === "/api/state") {
+        if (!token) fail("Please sign in.", 401);
         // Identify and build the snapshot in one transaction: one connection checkout, fewer round trips.
         const snapshot = await db.tx(
           async (q) => {
@@ -595,6 +598,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
         return send(200, { ...result, portalEnabled: Boolean(portal), capabilities: commsCapabilities(env) }, { etag: snapshot.tag });
       }
       if (req.method === "GET" && path === "/api/bootstrap") {
+        if (!token) fail("Please sign in.", 401);
         const result = await db.tx(async (q) => {
           const user = await identify(q);
           return getBootstrap(q, user.id);
@@ -602,6 +606,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
         return send(200, result);
       }
       if (req.method === "GET" && path === "/api/dashboard") {
+        if (!token) fail("Please sign in.", 401);
         const result = await db.tx(async (q) => {
           const user = await identify(q);
           return getDashboard(q, user.id);

@@ -112,14 +112,20 @@ export async function openStore(location, env = process.env) {
               [String(actor.id), String(actor.role || "")],
             );
           }
-          const query = async (sql, ...args) => {
-            let n = 0;
-            return (
-              await client.query(
-                sql.replace(/\?/g, () => "$" + ++n),
-                args,
-              )
-            ).rows.map(camel);
+          // Queue concurrent queries on the single transaction client cleanly without pg deprecation warnings.
+          let qChain = Promise.resolve();
+          const query = (sql, ...args) => {
+            const run = qChain.then(async () => {
+              let n = 0;
+              return (
+                await client.query(
+                  sql.replace(/\?/g, () => "$" + ++n),
+                  args,
+                )
+              ).rows.map(camel);
+            });
+            qChain = run.catch(() => {});
+            return run;
           };
           // Bind only identities obtained by the server's authenticated session lookup.
           query.setActor = async (identity) => {
