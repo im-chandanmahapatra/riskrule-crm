@@ -17,7 +17,7 @@
     "build:oreo": "node scripts/build-oreo-assets.mjs",
     "backup": "node scripts/backup.mjs",
     "benchmark": "node scripts/benchmark.mjs",
-    "reset-owner-password": "node scripts/reset-owner-password.mjs"
+    "reset-owner-password": "node --env-file-if-exists=.env scripts/reset-owner-password.mjs"
   },
   "dependencies": {
     "pg": "8.23.1",
