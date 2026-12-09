@@ -64,6 +64,7 @@ export async function api(path, body, { conditional = false, early = null } = {}
         result.error || result.message || "Request failed. Please try again.",
       );
       e.status = response.status;
+      if (result.totpRequired) e.totpRequired = true;
       throw e;
     }
     if (path === "state") stateTag = response.headers.get("etag") || "";

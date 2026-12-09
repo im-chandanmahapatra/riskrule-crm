@@ -35,6 +35,10 @@ export async function openReadOnlyCorePool(env = process.env) {
   });
 }
 
+function isProductUser(user) {
+  return String(user?.role || "USER").trim().toUpperCase() === "USER";
+}
+
 async function upsertCustomerAndLead(q, trader) {
   const ts = now();
   const userId = str(trader.id || "", 120);
@@ -55,10 +59,10 @@ async function upsertCustomerAndLead(q, trader) {
   });
 
   const [existingLead] = userId
-    ? await q("SELECT * FROM leads WHERE riskrule_user_id=?", userId)
+    ? await q("SELECT * FROM leads WHERE riskrule_user_id=? OR customer_id=? LIMIT 1", userId, customer.id)
     : mail
-      ? await q("SELECT * FROM leads WHERE LOWER(email)=LOWER(?) LIMIT 1", mail)
-      : [];
+      ? await q("SELECT * FROM leads WHERE customer_id=? OR LOWER(email)=LOWER(?) LIMIT 1", customer.id, mail)
+      : await q("SELECT * FROM leads WHERE customer_id=? LIMIT 1", customer.id);
 
   if (existingLead) {
     const [codeTaken] = customer.customerCode
@@ -254,7 +258,7 @@ export function createCompanySync({ db, bridge, env = process.env, readOnlyPool 
       includeEntities
         ? pool.query(`
             SELECT u.id, u.email, u.full_name AS "fullName", u.phone_number AS "phoneNumber",
-                   u.role, u.plan, u.created_at AS "createdAt",
+                   u.role, u.plan, u.referral_code AS "referralCode", u.created_at AS "createdAt",
                    r.referral_code AS "referredByCode",
                    COUNT(t.id)::int AS "totalTrades",
                    COALESCE(SUM(t.net_pnl), 0)::float AS "netPnl"
@@ -362,18 +366,21 @@ export function createCompanySync({ db, bridge, env = process.env, readOnlyPool 
 
     const ts = now();
     const counts = { usersSynced: 0, orgsSynced: 0, paymentsSynced: 0, ticketsCreated: 0 };
+    const userMap = new Map();
 
+    // Transaction 1: Sync platform user snapshots & product customer/lead records (skip admin roles from sales leads)
     await db.tx(async (q) => {
-      const userMap = new Map();
       for (const u of apiData.users) {
         const mail = String(u.email || "").toLowerCase();
         const brokers = brokerByEmail.get(mail) || [];
-        const resolved = await upsertCustomerAndLead(q, {
-          ...u,
-          primaryBroker: brokers[0] || "",
-          referredByCode: referredByEmail.get(mail) || "",
-        });
-        userMap.set(u.id, resolved);
+        if (isProductUser(u)) {
+          const resolved = await upsertCustomerAndLead(q, {
+            ...u,
+            primaryBroker: brokers[0] || "",
+            referredByCode: referredByEmail.get(mail) || "",
+          });
+          userMap.set(u.id, resolved);
+        }
         counts.usersSynced++;
 
         await q(
@@ -388,6 +395,7 @@ export function createCompanySync({ db, bridge, env = process.env, readOnlyPool 
             plan=excluded.plan,
             total_trades=excluded.total_trades,
             net_pnl=excluded.net_pnl,
+            referral_code=CASE WHEN excluded.referral_code<>'' THEN excluded.referral_code ELSE company_user_snapshots.referral_code END,
             broker_names=excluded.broker_names,
             synced_at=excluded.synced_at`,
           u.id,
@@ -398,13 +406,16 @@ export function createCompanySync({ db, bridge, env = process.env, readOnlyPool 
           str(u.plan || "FREE", 40),
           Number(u.totalTrades || 0),
           Number(u.netPnl || 0),
-          "",
+          str(u.referralCode || "", 60).toUpperCase(),
           brokers.join(", "),
           u.createdAt ? new Date(u.createdAt).toISOString() : ts,
           ts,
         );
       }
+    });
 
+    // Transaction 2: Sync B2B organizations, affiliates, and payouts
+    await db.tx(async (q) => {
       for (const o of apiData.orgs) {
         counts.orgsSynced++;
         await q(
@@ -436,8 +447,8 @@ export function createCompanySync({ db, bridge, env = process.env, readOnlyPool 
           str(o.orgCode, 40),
           str(o.status, 30),
           str(o.planType, 40),
-          str(o.owner?.email || "", 160),
-          str(o.owner?.fullName || "", 160),
+          str(o.owner?.email || o.ownerEmail || "", 160),
+          str(o.owner?.fullName || o.ownerName || "", 160),
           Number(o.activeStudents || 0),
           Number(o.seatLimit || 0),
           Number(o.activeStaff || 0),
@@ -522,7 +533,10 @@ export function createCompanySync({ db, bridge, env = process.env, readOnlyPool 
           );
         }
       }
+    });
 
+    // Transaction 3: Sync payments, broker sync failure tickets, and final sync state
+    await db.tx(async (q) => {
       for (const p of dbData.payments) {
         const mapped = userMap.get(p.user_id) || (await upsertCustomerAndLead(q, {
           id: p.user_id,

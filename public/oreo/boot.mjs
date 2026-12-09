@@ -33,7 +33,7 @@ window.addEventListener('crm:identity', async (event) => {
   buddyNode = null;
   instance?.dispose();
   instance = null;
-  if (!user) return;
+  if (!user || user.oreoEnabled === false) return;
   try {
     const { mountCompanion } = await import('./panel.mjs');
     if (version !== epoch) return;

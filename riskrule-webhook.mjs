@@ -36,6 +36,10 @@ export async function processRiskRuleEvent(q, payload) {
   switch (event) {
     case "user.signed_up":
     case "user.registered": {
+      const platformRole = String(payload.role || "USER").trim().toUpperCase();
+      if (platformRole !== "USER") {
+        return { skipped: true, reason: "non_customer_role", role: platformRole };
+      }
       const name = required(payload.name, "Trader name");
       const mail = email(payload.email || "");
       const phone = str(payload.phone, 60);

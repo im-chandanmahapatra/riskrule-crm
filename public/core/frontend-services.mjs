@@ -3,6 +3,8 @@
    2. Confidential Complaints (Employee -> HR/Owner private channel, separated from general chat)
    3. Future Intelligent AI Lead Assignment Policy (contract & dry-run allocation preview) */
 
+import { hooks } from "./hooks.mjs";
+
 const memoryFallback = new Map();
 const SENSITIVE_STORAGE_PREFIXES = [
   "riskrule_personal_notes_v1_",
@@ -145,7 +147,10 @@ export const notesService = {
         entityType: note.entityType,
         entityId: note.entityId,
         entityLabel: note.entityLabel,
-      }).catch(() => {});
+      }).catch((err) => {
+        hooks.toast(err.message || "Failed to save personal note.", "error");
+        this.hydrate(userId, () => hooks.render());
+      });
     }
     return note;
   },
@@ -174,7 +179,10 @@ export const notesService = {
       apiReq(`/api/personal-notes/${encodeURIComponent(serverId)}`, "PATCH", {
         ...patch,
         recordHistory,
-      }).catch(() => {});
+      }).catch((err) => {
+        hooks.toast(err.message || "Failed to update personal note.", "error");
+        this.hydrate(userId, () => hooks.render());
+      });
     }
     return next;
   },
@@ -225,7 +233,10 @@ export const notesService = {
 
   softDelete(userId, noteId) {
     const serverId = noteIdMap.get(noteId) || noteId;
-    if (isBrowser) apiReq(`/api/personal-notes/${encodeURIComponent(serverId)}`, "DELETE").catch(() => {});
+    if (isBrowser) apiReq(`/api/personal-notes/${encodeURIComponent(serverId)}`, "DELETE").catch((err) => {
+      hooks.toast(err.message || "Failed to delete personal note.", "error");
+      this.hydrate(userId, () => hooks.render());
+    });
     return this.update(
       userId,
       noteId,
@@ -236,13 +247,19 @@ export const notesService = {
 
   restore(userId, noteId) {
     const serverId = noteIdMap.get(noteId) || noteId;
-    if (isBrowser) apiReq(`/api/personal-notes/${encodeURIComponent(serverId)}/restore`, "POST", {}).catch(() => {});
+    if (isBrowser) apiReq(`/api/personal-notes/${encodeURIComponent(serverId)}/restore`, "POST", {}).catch((err) => {
+      hooks.toast(err.message || "Failed to restore personal note.", "error");
+      this.hydrate(userId, () => hooks.render());
+    });
     return this.update(userId, noteId, { deletedAt: "" }, { recordHistory: false });
   },
 
   purge(userId, noteId) {
     const serverId = noteIdMap.get(noteId) || noteId;
-    if (isBrowser) apiReq(`/api/personal-notes/${encodeURIComponent(serverId)}?purge=1`, "DELETE").catch(() => {});
+    if (isBrowser) apiReq(`/api/personal-notes/${encodeURIComponent(serverId)}?purge=1`, "DELETE").catch((err) => {
+      hooks.toast(err.message || "Failed to permanently delete personal note.", "error");
+      this.hydrate(userId, () => hooks.render());
+    });
     const all = readStore(notesKey(userId), []).filter((n) => n.id !== noteId);
     writeStore(notesKey(userId), all);
     undoStacks.delete(noteId);
@@ -307,7 +324,11 @@ export const complaintsService = {
           c.id === item.id ? { ...res.complaint, recipient: res.complaint.recipientScope } : c,
         );
         writeStore(COMPLAINTS_KEY, cur);
-      }).catch(() => {});
+        hooks.render();
+      }).catch((err) => {
+        hooks.toast(err.message || "Failed to submit confidential complaint.", "error");
+        this.hydrate(() => hooks.render());
+      });
     }
     return item;
   },
@@ -329,7 +350,10 @@ export const complaintsService = {
       apiReq(`/api/complaints/${encodeURIComponent(id)}`, "PATCH", {
         status,
         resolutionNote,
-      }).catch(() => {});
+      }).catch((err) => {
+        hooks.toast(err.message || "Failed to update complaint status.", "error");
+        this.hydrate(() => hooks.render());
+      });
     }
     return all[idx];
   },
@@ -398,7 +422,10 @@ export const aiAssignmentContract = {
         respectAvailability: Boolean(next.factors?.availability),
         preferCustomerContinuity: Boolean(next.factors?.customerContinuity),
         maxActivePerEmployee: Number(next.maxActiveLeadsPerEmployee || 15),
-      }).catch(() => {});
+      }).catch((err) => {
+        hooks.toast(err.message || "Failed to save lead assignment policy.", "error");
+        this.hydrate(() => hooks.render());
+      });
     }
     return next;
   },

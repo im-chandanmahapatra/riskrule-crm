@@ -13,7 +13,6 @@ import {
   sort,
   shown,
   setup,
-  demoMode,
   entryScreen,
   sidebarCollapsed,
   notesOpen,
@@ -162,6 +161,7 @@ hooks.loading = (delta) => {
 };
 hooks.refresh = refresh;
 hooks.render = () => render();
+hooks.toast = toast;
 
 let checkingUpdates = false;
 async function checkForUpdates() {
@@ -480,7 +480,7 @@ function pageActions(page) {
 
 function render() {
   if (!data) return;
-  window.dispatchEvent(new CustomEvent('crm:identity', { detail: {id:data.me.id,name:data.me.name} }));
+  window.dispatchEvent(new CustomEvent('crm:identity', { detail: {id:data.me.id,name:data.me.name,oreoEnabled:Boolean(data.capabilities?.oreoEnabled)} }));
   const requested = decodePage();
   const allowed = accessiblePages();
   const page = resolveRoute(requested);
@@ -637,9 +637,27 @@ function signInScreen(isSetup) {
         : 'required autocomplete="current-password"',
       isSetup ? "Use at least 12 characters." : "",
     ) +
+    (isSetup
+      ? ""
+      : '<div id="auth-totp-row" hidden>' +
+        inputField(
+          "Authenticator or recovery code",
+          "totp",
+          "",
+          "text",
+          'autocomplete="one-time-code" inputmode="numeric" maxlength="32"',
+          "Enter the 6-digit code from your authenticator app or a recovery code.",
+        ) +
+        "</div>") +
     '<div class="form-error" role="alert"></div><button class="btn primary" type="submit">' +
     (isSetup ? "Launch workspace" : "Sign in") +
     "</button>" +
+    (isSetup
+      ? ""
+      : '<div class="actions">' +
+        btn("Forgot password?", "forgotPassword", "", "ghost") +
+        btn("Have a reset token?", "resetPasswordDialog", "", "ghost") +
+        "</div>") +
     '<div class="login-foot">Connected workspace for <strong>riskrule.in</strong></div></form></main>';
   root.querySelector("input")?.focus();
 }
@@ -784,6 +802,33 @@ const appActions = {
   },
   openLoginForm() {
     signInScreen(setup);
+  },
+  forgotPassword() {
+    showDialog(
+      "Reset your password",
+      '<p class="subtitle">Enter your CRM account email. If email delivery is configured, a 30-minute reset token will be sent to your inbox.</p>' +
+        inputField("Account email", "email", "", "email", 'required autocomplete="email"'),
+      async (f) => {
+        await api("forgot-password", { email: f.email });
+        dialog.close();
+        toast("If an active account exists, password reset instructions have been issued.", "info");
+        appActions.resetPasswordDialog();
+      },
+      "Request reset token",
+    );
+  },
+  resetPasswordDialog() {
+    showDialog(
+      "Enter password reset token",
+      inputField("Reset token", "token", "", "text", 'required autocomplete="off"') +
+        inputField("New password", "password", "", "password", 'required minlength="12" maxlength="256" autocomplete="new-password"', "Use 12 to 256 characters."),
+      async (f) => {
+        await api("reset-password", { token: f.token, password: f.password });
+        dialog.close();
+        toast("Password updated. You can sign in now.");
+      },
+      "Update password",
+    );
   },
   alerts: () => showDialog("Notifications", notifications()),
   shortcuts: () =>
@@ -1848,19 +1893,16 @@ document.addEventListener("submit", async (event) => {
       toast(`Requested ${totalRequested} leads, but only ${unassigned.length} unassigned leads remain.`, "error");
       return;
     }
-    let cursor = 0;
-    let assignedCount = 0;
     try {
-      for (const [empId, count] of entries) {
-        for (let i = 0; i < count && cursor < unassigned.length; i++, cursor++) {
-          const l = unassigned[cursor];
-          await command("assign", { leadId: l.id, version: l.version, assigneeId: empId });
-          assignedCount++;
-        }
-      }
+      const res = await apiRequest("hr/bulk-assign", {
+        method: "POST",
+        body: {
+          allocations: entries.map(([assigneeId, count]) => ({ assigneeId, count })),
+        },
+      });
       set({ bulkLeadIds: [] });
       await refresh();
-      toast(`Allocated ${assignedCount} lead${assignedCount === 1 ? "" : "s"} across ${entries.length} employee${entries.length === 1 ? "" : "s"}.`);
+      toast(`Allocated ${res.assignedTotal ?? totalRequested} lead${(res.assignedTotal ?? totalRequested) === 1 ? "" : "s"} across ${entries.length} employee${entries.length === 1 ? "" : "s"}.`);
     } catch (error) {
       if (error.status === 401) sessionExpired();
       else toast(error.message, "error");
@@ -1871,17 +1913,20 @@ document.addEventListener("submit", async (event) => {
     event.preventDefault();
     const assigneeId = String(new FormData(form).get("assigneeId") || "");
     if (!assigneeId || !bulkLeadIds.length) return;
-    const unassignedMap = new Map(queue().map((l) => [l.id, l]));
-    let count = 0;
+    const unassignedSet = new Set(queue().map((l) => l.id));
+    const leadIds = bulkLeadIds.filter((id) => unassignedSet.has(id));
+    if (!leadIds.length) return;
     try {
-      for (const id of bulkLeadIds) {
-        const l = unassignedMap.get(id);
-        if (!l) continue; // prevents duplicate assignment if already assigned
-        await command("assign", { leadId: l.id, version: l.version, assigneeId });
-        count++;
-      }
+      const res = await apiRequest("hr/bulk-assign", {
+        method: "POST",
+        body: {
+          allocations: [{ assigneeId, count: leadIds.length }],
+          leadIds,
+        },
+      });
       set({ bulkLeadIds: [] });
       await refresh();
+      const count = res.assignedTotal ?? leadIds.length;
       toast(`Assigned ${count} selected lead${count === 1 ? "" : "s"}.`);
     } catch (error) {
       if (error.status === 401) sessionExpired();
@@ -1906,7 +1951,7 @@ document.addEventListener("submit", async (event) => {
       },
     });
     redraw();
-    toast("Future AI assignment contract settings saved locally.");
+    toast("Lead assignment policy saved.");
     return;
   }
   if (form.id === "confidential-complaint-form") {
@@ -1991,6 +2036,13 @@ document.addEventListener("submit", async (event) => {
   } catch (error) {
     if (error.status === 401 && form.id !== "auth") sessionExpired();
     else {
+      if (form.id === "auth" && error.totpRequired) {
+        const totpRow = document.getElementById("auth-totp-row");
+        if (totpRow) {
+          totpRow.hidden = false;
+          totpRow.querySelector("input")?.focus();
+        }
+      }
       errorNode.textContent = error.message;
       if (error.status === 409 && data) await refresh().catch(() => {});
     }

@@ -25,6 +25,7 @@ import {
   seedKnowledgeBase,
   nextCustomerCode,
 } from "./support.mjs";
+import { ensureCustomer } from "./customers.mjs";
 import { hrState, changeHr } from "./hr.mjs";
 import { ownerState, changeOwner } from "./owner.mjs";
 import {
@@ -138,10 +139,20 @@ export async function insertLead(q, x) {
     phone = str(x.phone, 60),
     mail = email(x.email);
   if (!phone && !mail) fail("Add a phone number or email.");
+  const customer = await ensureCustomer(q, {
+    name,
+    email: mail,
+    phone,
+    customerCode: str(x.customerCode, 40),
+  });
+  const [codeTaken] = await q(
+    "SELECT id FROM leads WHERE customer_code=?",
+    customer.customerCode,
+  );
   const id = randomUUID();
-  const customerCode = str(x.customerCode, 40) || (await nextCustomerCode(q));
+  const customerCode = codeTaken ? null : customer.customerCode;
   await q(
-    "INSERT INTO leads(id,name,email,phone,source,source_id,private,assignee_id,plot_id,stage,next_action,due,interest,message,created_at,customer_code) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "INSERT INTO leads(id,name,email,phone,source,source_id,private,assignee_id,plot_id,stage,next_action,due,interest,message,created_at,customer_code,customer_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     id,
     name,
     mail,
@@ -158,6 +169,7 @@ export async function insertLead(q, x) {
     str(x.message, 4000),
     now(),
     customerCode,
+    customer.id,
   );
   return id;
 }

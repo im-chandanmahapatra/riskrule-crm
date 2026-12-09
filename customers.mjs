@@ -70,11 +70,35 @@ export async function ensureCustomer(q, input = {}) {
 
   if (existing) {
     existing = await resolveMerged(q, existing);
-    const nextEmail = existing.email || mail;
+    let nextEmail = existing.email || mail;
+    if (nextEmail && nextEmail !== existing.email) {
+      const [emailHolder] = await q(
+        "SELECT id FROM customers WHERE email=? AND merged_into_id IS NULL AND id<>? LIMIT 1",
+        nextEmail,
+        existing.id,
+      );
+      if (emailHolder) nextEmail = existing.email;
+    }
     const nextPhone = existing.phone || rawPhone;
-    const nextPKey = existing.phoneE164 || pKey;
+    let nextPKey = existing.phoneE164 || pKey;
+    if (nextPKey && nextPKey !== existing.phoneE164) {
+      const [phoneHolder] = await q(
+        "SELECT id FROM customers WHERE phone_e164=? AND merged_into_id IS NULL AND id<>? LIMIT 1",
+        nextPKey,
+        existing.id,
+      );
+      if (phoneHolder) nextPKey = existing.phoneE164;
+    }
     const nextBroker = existing.broker || broker;
-    const nextRr = existing.riskruleUserId || rrUserId;
+    let nextRr = existing.riskruleUserId || rrUserId;
+    if (nextRr && nextRr !== existing.riskruleUserId) {
+      const [rrHolder] = await q(
+        "SELECT id FROM customers WHERE riskrule_user_id=? AND id<>? LIMIT 1",
+        nextRr,
+        existing.id,
+      );
+      if (rrHolder) nextRr = existing.riskruleUserId;
+    }
     if (
       nextEmail !== existing.email ||
       nextPhone !== existing.phone ||
@@ -98,6 +122,14 @@ export async function ensureCustomer(q, input = {}) {
     return existing;
   }
 
+  let effectiveEmail = mail;
+  if (effectiveEmail) {
+    const [emailHolder] = await q(
+      "SELECT id FROM customers WHERE email=? AND merged_into_id IS NULL LIMIT 1",
+      effectiveEmail,
+    );
+    if (emailHolder) effectiveEmail = "";
+  }
   let effectivePKey = pKey;
   if (effectivePKey) {
     const [phoneHolder] = await q(
@@ -114,7 +146,7 @@ export async function ensureCustomer(q, input = {}) {
     customerCode,
     rrUserId,
     name,
-    mail,
+    effectiveEmail,
     rawPhone,
     effectivePKey,
     broker,
@@ -186,7 +218,6 @@ function visibleCustomerIds(me, users, leads, tickets) {
 }
 
 export async function listCustomers(q, me, users, { query = "", page = 1, limit = 25 } = {}) {
-  await backfillCustomers(q);
   const all = await q("SELECT * FROM customers WHERE merged_into_id IS NULL ORDER BY updated_at DESC");
   const leads = await q("SELECT id,customer_id,assignee_id,private,stage FROM leads WHERE archived_at=''");
   const tickets = await q("SELECT id,customer_id,assignee_id,created_by,escalated_to,status FROM support_tickets");
@@ -236,7 +267,6 @@ export async function listCustomers(q, me, users, { query = "", page = 1, limit 
 }
 
 export async function getCustomer360(q, me, users, idOrCode) {
-  await backfillCustomers(q);
   const key = required(idOrCode, "Customer ID");
   let [cust] = await q(
     "SELECT * FROM customers WHERE id=? OR customer_code=?",

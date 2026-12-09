@@ -89,6 +89,27 @@ test("server modules do not import browser code", () => {
   }
 });
 
+test("every relative named import resolves to an export in the target file", () => {
+  for (const file of files) {
+    const src = readFileSync(file, "utf8");
+    for (const m of src.matchAll(/^import\s*\{([^}]+)\}\s*from\s*"([^"]+)";?/gms)) {
+      if (!m[2].startsWith(".")) continue;
+      const target = resolve(dirname(file), m[2]);
+      const targetSrc = readFileSync(target, "utf8");
+      const names = m[1]
+        .split(",")
+        .map((s) => s.trim().split(/\s+as\s+/)[0].trim())
+        .filter(Boolean);
+      for (const name of names) {
+        const exported =
+          new RegExp(`export\\s+(?:async\\s+)?(?:function|const|let|var|class)\\s+${name}\\b`).test(targetSrc) ||
+          new RegExp(`export\\s*\\{[^}]*\\b${name}\\b`).test(targetSrc);
+        assert.ok(exported, `${relative(publicRoot, file)} imports missing export "${name}" from ${relative(publicRoot, target)}`);
+      }
+    }
+  }
+});
+
 test("every source file parses, including the browser entry point no test imports", () => {
   const sources = [
     ...files,

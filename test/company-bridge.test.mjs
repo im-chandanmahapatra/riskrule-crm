@@ -6,7 +6,7 @@ import { makeServer } from "../server.mjs";
 import { createCompanyBridge } from "../riskrule-bridge.mjs";
 import { createCompanySync } from "../company-sync.mjs";
 import { createUploadStore } from "../lib/uploads.mjs";
-import { commsCapabilities } from "../lib/comms.mjs";
+import { commsCapabilities, dispatchCustomerReply } from "../lib/comms.mjs";
 
 async function startMockRiskRuleBackend(t) {
   const state = {
@@ -378,4 +378,210 @@ test("commsCapabilities recognizes direct SMTP and bridge settings", () => {
   assert.equal(caps.emailConfigured, true);
   assert.equal(caps.companyBridgeConfigured, true);
   assert.equal(caps.companyCoreDbConfigured, true);
+});
+
+test("company-sync preserves core DB org owner info and In-App Support replies fall back to email", async (t) => {
+  const app = await makeServer({ location: ":memory:" });
+  await seedTestWorkspace(app.db);
+  t.after(async () => {
+    await app.close();
+  });
+
+  const mockCorePool = {
+    async query(sql) {
+      if (sql.includes("FROM public.organizations o")) {
+        return {
+          rows: [
+            {
+              id: "core-org-1",
+              name: "Beta Desk",
+              orgCode: "BETA01",
+              status: "ACTIVE",
+              planType: "ORG_PRO",
+              seatLimit: 10,
+              staffLimit: 2,
+              storageUsedBytes: "0",
+              storageLimitBytes: "1000",
+              aiCreditsUsed: 0,
+              aiCreditsLimit: 500,
+              ownerEmail: "owner@betadesk.in",
+              ownerName: "Beta Owner",
+              activeStudents: 4,
+              activeStaff: 1,
+              totalRevenueInr: 5000,
+              createdAt: "2026-12-01T10:00:00.000Z",
+            },
+          ],
+        };
+      }
+      if (sql.includes("FROM public.payments")) return { rows: [] };
+      if (sql.includes("FROM public.org_payments")) return { rows: [] };
+      if (sql.includes("FROM public.notifications")) return { rows: [] };
+      if (sql.includes("FROM public.users u") && sql.includes("LEFT JOIN public.trades")) {
+        return {
+          rows: [
+            {
+              id: "core-u-1",
+              email: "trader@riskrule.in",
+              fullName: "Core Trader",
+              phoneNumber: "+919876500001",
+              role: "USER",
+              plan: "PRO",
+              referralCode: "CORE10",
+              referredByCode: "",
+              totalTrades: 12,
+              netPnl: 4200,
+              createdAt: "2026-12-01T10:00:00.000Z",
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const syncFn = createCompanySync({ db: app.db, bridge: null, readOnlyPool: mockCorePool });
+  const out = await syncFn();
+  assert.equal(out.usersSynced, 1);
+  assert.equal(out.orgsSynced, 1);
+
+  const [orgSnap] = await app.db.tx((q) => q("SELECT * FROM company_org_snapshots WHERE id='core-org-1'"));
+  assert.equal(orgSnap.ownerEmail, "owner@betadesk.in");
+  assert.equal(orgSnap.ownerName, "Beta Owner");
+
+  const [userSnap] = await app.db.tx((q) => q("SELECT * FROM company_user_snapshots WHERE id='core-u-1'"));
+  assert.equal(userSnap.referralCode, "CORE10");
+
+  let sentPayload = null;
+  const emailOut = await dispatchCustomerReply(
+    {
+      channel: "In-App Support",
+      toEmail: "trader@riskrule.in",
+      subject: "Broker sync issue",
+      body: "Please reconnect Dhan OAuth.",
+      ticketCode: "#001",
+    },
+    { NODE_ENV: "test", CRM_TEST_DISPATCH: "1", RESEND_API_KEY: "re_test_key" },
+    async (_url, init) => {
+      sentPayload = JSON.parse(init.body);
+      return { ok: true, status: 200, json: async () => ({ id: "email-msg-1" }) };
+    },
+  );
+  assert.equal(emailOut.deliveryStatus, "sent");
+  assert.equal(emailOut.deliveryRef, "email-msg-1");
+  assert.deepEqual(sentPayload.to, ["trader@riskrule.in"]);
+});
+
+test("company-sync skips SUPER_ADMIN/ADMIN accounts from CRM customers & leads while keeping snapshots", async (t) => {
+  const app = await makeServer({ location: ":memory:" });
+  await seedTestWorkspace(app.db);
+  t.after(async () => {
+    await app.close();
+  });
+
+  const mockCorePool = {
+    async query(sql) {
+      if (sql.includes("FROM public.users u") && sql.includes("LEFT JOIN public.trades")) {
+        return {
+          rows: [
+            {
+              id: "admin-u-1",
+              email: "superadmin@tradevault.in",
+              fullName: "Super Admin",
+              phoneNumber: "",
+              role: "SUPER_ADMIN",
+              plan: "FREE",
+              referralCode: "",
+              referredByCode: "",
+              totalTrades: 0,
+              netPnl: 0,
+              createdAt: "2026-12-01T10:00:00.000Z",
+            },
+            {
+              id: "trader-u-1",
+              email: "realtrader@riskrule.in",
+              fullName: "Real Trader",
+              phoneNumber: "+919876500099",
+              role: "USER",
+              plan: "PRO",
+              referralCode: "REAL10",
+              referredByCode: "",
+              totalTrades: 5,
+              netPnl: 1200,
+              createdAt: "2026-12-01T10:00:00.000Z",
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const syncFn = createCompanySync({ db: app.db, bridge: null, readOnlyPool: mockCorePool });
+  const out = await syncFn();
+  assert.equal(out.usersSynced, 2);
+
+  const adminCust = await app.db.tx((q) => q("SELECT id FROM customers WHERE email='superadmin@tradevault.in'"));
+  const adminLead = await app.db.tx((q) => q("SELECT id FROM leads WHERE email='superadmin@tradevault.in'"));
+  const adminSnap = await app.db.tx((q) => q("SELECT id, role FROM company_user_snapshots WHERE id='admin-u-1'"));
+  assert.equal(adminCust.length, 0);
+  assert.equal(adminLead.length, 0);
+  assert.equal(adminSnap[0]?.role, "SUPER_ADMIN");
+
+  const traderCust = await app.db.tx((q) => q("SELECT id FROM customers WHERE email='realtrader@riskrule.in'"));
+  const traderLead = await app.db.tx((q) => q("SELECT id FROM leads WHERE email='realtrader@riskrule.in'"));
+  assert.equal(traderCust.length, 1);
+  assert.equal(traderLead.length, 1);
+});
+
+test("company-sync is idempotent across repeated syncs when multiple users share a phone number", async (t) => {
+  const app = await makeServer({ location: ":memory:" });
+  await seedTestWorkspace(app.db);
+  t.after(async () => {
+    await app.close();
+  });
+
+  const mockCorePool = {
+    async query(sql) {
+      if (sql.includes("FROM public.users u") && sql.includes("LEFT JOIN public.trades")) {
+        return {
+          rows: [
+            {
+              id: "dup-phone-1",
+              email: "first@riskrule.in",
+              fullName: "First User",
+              phoneNumber: "+917847964338",
+              role: "USER",
+              plan: "FREE",
+              referralCode: "FIRST1",
+              referredByCode: "",
+              totalTrades: 0,
+              netPnl: 0,
+              createdAt: "2026-12-01T10:00:00.000Z",
+            },
+            {
+              id: "dup-phone-2",
+              email: "second@riskrule.in",
+              fullName: "Second User",
+              phoneNumber: "7847964338",
+              role: "USER",
+              plan: "FREE",
+              referralCode: "SECOND2",
+              referredByCode: "",
+              totalTrades: 0,
+              netPnl: 0,
+              createdAt: "2026-12-01T10:05:00.000Z",
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const syncFn = createCompanySync({ db: app.db, bridge: null, readOnlyPool: mockCorePool });
+  const r1 = await syncFn();
+  const r2 = await syncFn();
+  assert.equal(r1.usersSynced, 2);
+  assert.equal(r2.usersSynced, 2);
 });

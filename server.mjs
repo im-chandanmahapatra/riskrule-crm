@@ -30,7 +30,7 @@ import { createCompanion } from "./lib/oreo/service.mjs";
 import { processRiskRuleEvent } from "./riskrule-webhook.mjs";
 import { createCompanyBridge, hasCompanyBridgeConfig } from "./riskrule-bridge.mjs";
 import { createCompanySync, openReadOnlyCorePool, hasCompanyCoreDbConfig } from "./company-sync.mjs";
-import { commsCapabilities } from "./lib/comms.mjs";
+import { commsCapabilities, sendEmail } from "./lib/comms.mjs";
 import { today } from "./validation.mjs";
 import { createUploadStore } from "./lib/uploads.mjs";
 import { createEventBus } from "./lib/events.mjs";
@@ -79,8 +79,10 @@ const builtIndexFile = fileURLToPath(new URL("./dist/public/index.html", import.
 const SESSION_SECONDS = 12 * 3600;
 
 export async function makeServer({ location, env = {}, logger = silentLogger }) {
+  const serveRawPublic =
+    env.CRM_SERVE_RAW_PUBLIC === "1" || process.argv.includes("--raw-public");
   const publicDir =
-    env.CRM_SERVE_RAW_PUBLIC !== "1" && existsSync(builtIndexFile)
+    !serveRawPublic && existsSync(builtIndexFile)
       ? builtPublicDir
       : rawPublicDir;
   const db = await openStore(location, env);
@@ -615,7 +617,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 25)));
           const query = String(url.searchParams.get("q") || "");
           return listCustomers(q, me, users, { query, page, limit });
-        });
+        }, { readOnly: true });
         return send(200, result);
       }
       if (req.method === "GET" && /^\/api\/customers\/[^/]+\/360$/.test(path)) {
@@ -625,7 +627,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
           const users = await q("SELECT id,name,role,team,active FROM staff");
           const me = users.find((u) => u.id === user.id);
           return getCustomer360(q, me, users, custKey);
-        });
+        }, { readOnly: true });
         return send(200, result);
       }
       if (req.method === "GET" && path === "/api/personal-notes") {
@@ -886,6 +888,27 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
           );
           return raw;
         });
+        if (resetToken && commsCapabilities(env).emailConfigured) {
+          const resetBase = env.CRM_PUBLIC_ORIGIN || `http://${host}`;
+          await sendEmail(
+            {
+              to: account,
+              subject: "RiskRule CRM Password Reset",
+              text: [
+                "A password reset was requested for your RiskRule CRM account.",
+                "",
+                `Reset token: ${resetToken}`,
+                `Workspace: ${resetBase}`,
+                "",
+                "This token expires in 30 minutes and can only be used once.",
+                "If you did not request this reset, you can safely ignore this email.",
+              ].join("\n"),
+            },
+            env,
+          ).catch((err) => {
+            logger.warn("password reset email failed", { id, code: err?.code || err?.name || "email_error" });
+          });
+        }
         // Anti-enumeration: always return 200 ok. Only include token in explicit non-production test harness mode.
         return send(
           200,

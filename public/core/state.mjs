@@ -92,7 +92,6 @@ export function set(patch) {
   if ("revealSelected" in patch) revealSelected = patch.revealSelected;
   if ("chartMode" in patch) chartMode = patch.chartMode;
   if ("setup" in patch) setup = patch.setup;
-  if ("demoMode" in patch) demoMode = Boolean(patch.demoMode);
   if ("entryScreen" in patch) entryScreen = patch.entryScreen;
   if ("sort" in patch) sort = patch.sort;
   if ("shown" in patch) shown = patch.shown;
