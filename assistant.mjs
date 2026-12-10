@@ -367,10 +367,16 @@ export async function runAskRiskRuleEngine({
   };
 }
 
-export async function assistantState(q, me) {
-  let kbArticles = await q(
-      "SELECT * FROM kb_articles WHERE audience='all_staff' ORDER BY category ASC, helpful_count DESC, title ASC",
-  );
+export async function assistantState(q, me, { cache = null } = {}) {
+  const loadKb = () =>
+    q("SELECT * FROM kb_articles WHERE audience='all_staff' ORDER BY category ASC, helpful_count DESC, title ASC");
+  let [kbArticles, rawHistory] = await Promise.all([
+    cache ? cache.getReference("kb:all_staff", loadKb) : loadKb(),
+    q(
+      "SELECT * FROM (SELECT * FROM assistant_messages WHERE user_id=? ORDER BY created_at DESC, CASE WHEN role='assistant' THEN 0 ELSE 1 END LIMIT 60) recent ORDER BY created_at ASC, CASE WHEN role='user' THEN 0 ELSE 1 END",
+      me.id,
+    ),
+  ]);
   if (!kbArticles.length) {
     const fallbackTs = now();
     kbArticles = DEFAULT_KB_ARTICLES.map((a) => ({
@@ -387,12 +393,7 @@ export async function assistantState(q, me) {
     }));
   }
 
-  const assistantHistory = (
-    await q(
-      "SELECT * FROM (SELECT * FROM assistant_messages WHERE user_id=? ORDER BY created_at DESC, CASE WHEN role='assistant' THEN 0 ELSE 1 END LIMIT 60) recent ORDER BY created_at ASC, CASE WHEN role='user' THEN 0 ELSE 1 END",
-      me.id,
-    )
-  ).map((m) => ({
+  const assistantHistory = rawHistory.map((m) => ({
     ...m,
     sources: (() => {
       try {

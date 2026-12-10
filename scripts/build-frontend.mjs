@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,11 +76,25 @@ for (const cssRel of ["styles.css", join("oreo", "oreo.css"), join("oreo", "cust
 
 await copyStaticAssets(srcPublic);
 
-// Rewrite index.html to preload only built hashed chunks + bundled entries, zero raw .mjs modules.
+// Rewrite index.html to preload only static imports of core/boot and app.js (skipping lazy dialogs and Three.js/oreo).
 const rawHtml = await readFile(join(srcPublic, "index.html"), "utf8");
-const chunkOutputs = Object.keys(jsBuild.metafile.outputs)
+const eagerOutputs = new Set();
+const visitOutput = (outKey) => {
+  if (eagerOutputs.has(outKey)) return;
+  const meta = jsBuild.metafile.outputs[outKey];
+  if (!meta) return;
+  eagerOutputs.add(outKey);
+  for (const imp of meta.imports || []) {
+    if (imp.kind === "import-statement") visitOutput(imp.path);
+  }
+};
+for (const outKey of Object.keys(jsBuild.metafile.outputs)) {
+  const relOut = relative(distPublic, join(rootDir, outKey)).split(sep).join("/");
+  if (relOut === "app.js" || relOut === "core/boot.js") visitOutput(outKey);
+}
+const chunkOutputs = [...eagerOutputs]
   .map((out) => "/" + relative(distPublic, join(rootDir, out)).split(sep).join("/"))
-  .filter((p) => p.endsWith(".js") && !p.endsWith("/oreo/boot.js") && !p.includes("three"));
+  .filter((p) => p.endsWith(".js"));
 
 const preloadTags = chunkOutputs
   .sort()
@@ -98,4 +113,23 @@ builtHtml = builtHtml.replace(
 );
 
 await writeFile(join(distPublic, "index.html"), builtHtml, "utf8");
+
+// Stamp built service worker with deterministic build hash and pre-cacheable app-shell assets.
+const swSrc = await readFile(join(srcPublic, "sw.js"), "utf8");
+const precacheUrls = [
+  "/",
+  "/styles.css",
+  "/core/boot.js",
+  "/app.js",
+  "/logo.png",
+  "/favicon.ico",
+  "/manifest.webmanifest",
+  ...chunkOutputs.filter((p) => p.startsWith("/chunks/")),
+].sort();
+const swVersion = createHash("sha1").update(precacheUrls.join("|") + "|" + builtHtml).digest("hex").slice(0, 12);
+const builtSw = swSrc
+  .replace('const CACHE_NAME = "riskrule-crm-dev";', `const CACHE_NAME = "riskrule-crm-${swVersion}";`)
+  .replace(/const PRECACHE_URLS = \[[\s\S]*?\];/, `const PRECACHE_URLS = ${JSON.stringify(precacheUrls, null, 2)};`);
+await writeFile(join(distPublic, "sw.js"), builtSw, "utf8");
+
 console.log(`Built hardened frontend to ${distPublic} (${Object.keys(jsBuild.metafile.outputs).length} JS outputs, 0 sourcemaps).`);

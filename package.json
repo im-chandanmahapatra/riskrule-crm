@@ -20,6 +20,8 @@
     "reset-owner-password": "node --env-file-if-exists=.env scripts/reset-owner-password.mjs"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "lru-cache": "^11.6.0",
     "pg": "8.23.1",
     "three": "0.180.0"
   },

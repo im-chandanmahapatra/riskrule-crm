@@ -144,36 +144,47 @@ export async function hrState(
   }));
 
   // Per-employee workload & support performance (for HR & Owner)
-  const employeeWorkloads = isHrOrOwner || me.role === "Manager"
-    ? users
-        .filter(
-          (u) =>
-            u.active &&
-            (isHrOrOwner || u.team === me.team),
-        )
-        .map((u) => {
-          const empTickets = tickets.filter((t) => t.assigneeId === u.id);
-          const perf = computePerformanceMetrics(empTickets, tasks, u.id);
-          const todayAtt = attendanceLogs.find(
-            (a) => a.userId === u.id && a.workDate === todayKey,
-          );
-          return {
-            id: u.id,
-            name: u.name,
-            email: u.email || "",
-            role: u.role,
-            team: u.team,
-            designation: u.designation || u.role,
-            shiftName: u.shiftName || SHIFT_OPTIONS[0],
-            availability: u.availability || "Available",
-            joinDate: u.joinDate || "",
-            attendanceStatus: todayAtt?.status || "Not clocked in",
-            clockIn: todayAtt?.clockIn || "",
-            clockOut: todayAtt?.clockOut || "",
-            ...perf,
-          };
-        })
-    : [];
+  let employeeWorkloads = [];
+  if (isHrOrOwner || me.role === "Manager") {
+    const ticketsByAssignee = new Map();
+    for (const t of tickets) {
+      if (!t.assigneeId) continue;
+      let list = ticketsByAssignee.get(t.assigneeId);
+      if (!list) {
+        list = [];
+        ticketsByAssignee.set(t.assigneeId, list);
+      }
+      list.push(t);
+    }
+    const todayAttByUser = new Map();
+    for (const a of attendanceLogs) {
+      if (a.workDate === todayKey && !todayAttByUser.has(a.userId)) {
+        todayAttByUser.set(a.userId, a);
+      }
+    }
+    employeeWorkloads = users
+      .filter((u) => u.active && (isHrOrOwner || u.team === me.team))
+      .map((u) => {
+        const empTickets = ticketsByAssignee.get(u.id) || [];
+        const perf = computePerformanceMetrics(empTickets, tasks, u.id);
+        const todayAtt = todayAttByUser.get(u.id);
+        return {
+          id: u.id,
+          name: u.name,
+          email: u.email || "",
+          role: u.role,
+          team: u.team,
+          designation: u.designation || u.role,
+          shiftName: u.shiftName || SHIFT_OPTIONS[0],
+          availability: u.availability || "Available",
+          joinDate: u.joinDate || "",
+          attendanceStatus: todayAtt?.status || "Not clocked in",
+          clockIn: todayAtt?.clockIn || "",
+          clockOut: todayAtt?.clockOut || "",
+          ...perf,
+        };
+      });
+  }
 
   // Milestones (upcoming birthdays / work anniversaries)
   const milestones = users

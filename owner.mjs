@@ -32,6 +32,7 @@ export async function ownerState(
   tasks,
   employeeRequests,
   attendanceLogs,
+  { cache = null } = {},
 ) {
   if (!["Owner", "Manager"].includes(me.role)) {
     return {
@@ -54,7 +55,9 @@ export async function ownerState(
       me.role === "Owner"
         ? q("SELECT * FROM webhook_deliveries ORDER BY created_at DESC LIMIT 50")
         : Promise.resolve([]),
-      q("SELECT * FROM workspace_settings"),
+      cache
+        ? cache.getReference("settings:all", () => q("SELECT * FROM workspace_settings"))
+        : q("SELECT * FROM workspace_settings"),
       q("SELECT * FROM company_transactions WHERE status='captured' ORDER BY paid_on DESC LIMIT 500"),
       me.role === "Owner"
         ? q("SELECT * FROM company_sync_state WHERE id='default' LIMIT 1")
@@ -103,10 +106,20 @@ export async function ownerState(
   const escalatedTickets = tickets.filter((t) => t.status === "Escalated");
   const breachedTickets = tickets.filter((t) => t.slaState === "Breached");
 
+  const ticketsByAssignee = new Map();
+  for (const t of tickets) {
+    if (!t.assigneeId) continue;
+    let list = ticketsByAssignee.get(t.assigneeId);
+    if (!list) {
+      list = [];
+      ticketsByAssignee.set(t.assigneeId, list);
+    }
+    list.push(t);
+  }
   const agentLeaderboard = users
     .filter((u) => u.active && ["Employee", "Manager"].includes(u.role))
     .map((u) => {
-      const empTks = tickets.filter((t) => t.assigneeId === u.id);
+      const empTks = ticketsByAssignee.get(u.id) || [];
       const perf = computePerformanceMetrics(empTks, tasks, u.id);
       return {
         id: u.id,
@@ -124,23 +137,35 @@ export async function ownerState(
   for (const s of sales) {
     saleByLead.set(s.leadId, (saleByLead.get(s.leadId) || 0) + Number(s.amount || 0));
   }
+  const txRevByRef = new Map();
   for (const tx of rawCompanyTx) {
     if (tx.leadId) {
       saleByLead.set(tx.leadId, (saleByLead.get(tx.leadId) || 0) + Number(tx.amountInr || 0));
+    } else if (tx.referralCode) {
+      const ref = tx.referralCode.toLowerCase();
+      txRevByRef.set(ref, (txRevByRef.get(ref) || 0) + Number(tx.amountInr || 0));
     }
+  }
+  const leadsByRef = new Map();
+  for (const l of leads) {
+    if (!l.referralCode) continue;
+    const ref = l.referralCode.toLowerCase();
+    let list = leadsByRef.get(ref);
+    if (!list) {
+      list = [];
+      leadsByRef.set(ref, list);
+    }
+    list.push(l);
   }
   const payoutsByAff = new Map();
   for (const p of rawPayouts) {
     payoutsByAff.set(p.affiliateId, (payoutsByAff.get(p.affiliateId) || 0) + Number(p.amountPaise || 0));
   }
   const affiliates = rawAffiliates.map((a) => {
-    const referred = leads.filter(
-      (l) => (l.referralCode || "").toLowerCase() === a.code.toLowerCase(),
-    );
+    const codeKey = a.code.toLowerCase();
+    const referred = leadsByRef.get(codeKey) || [];
     const paid = referred.filter((l) => l.stage === "Won");
-    const txRev = rawCompanyTx
-      .filter((tx) => !tx.leadId && (tx.referralCode || "").toLowerCase() === a.code.toLowerCase())
-      .reduce((sum, tx) => sum + Number(tx.amountInr || 0), 0);
+    const txRev = txRevByRef.get(codeKey) || 0;
     const revenue = paid.reduce((sum, l) => sum + (saleByLead.get(l.id) || 0), 0) + txRev;
     const earnedInr = Math.round((revenue * Number(a.commissionPct || 0)) / 100);
     const paidOutInr = Math.round((payoutsByAff.get(a.id) || 0) / 100);

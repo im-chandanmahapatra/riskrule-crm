@@ -8,6 +8,8 @@ import {
   createSupportTicketRecord,
   verifySupportWebhook,
   ticketVisible,
+  ticketCode,
+  canEditTicket,
 } from "./support.mjs";
 import { listCustomers, getCustomer360, mergeCustomers } from "./customers.mjs";
 import {
@@ -45,11 +47,14 @@ import {
 import {
   securityHeaders,
   requestId,
+  sendBytes,
   sendJson,
+  compressBundle,
   createStaticServer,
   rawBody,
   parseBody,
 } from "./lib/http.mjs";
+import { createAppCache } from "./lib/cache.mjs";
 import {
   createRateLimiter,
   enforceRateLimit,
@@ -112,13 +117,23 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
      A process-local counter cannot see changes made by the others, so there the snapshot tag is a
      hash of the snapshot itself: still a cheap 304 for the browser, and always correct. */
   const multiInstance = env.VERCEL === "1" || env.CRM_MULTI_INSTANCE === "1";
+  const cache = createAppCache({ enabled: !multiInstance });
   /* Bumped after every committed change. It lets GET /api/state answer "unchanged" without building
      the snapshot when one server process owns the database. */
   let revision = 0;
   const bump = () => {
     revision++;
+    cache.invalidateData();
     if (!multiInstance) events.broadcast("update", { revision });
   };
+  const getStaffDirectory = (q) =>
+    cache.getReference("staff:dir", async () =>
+      (await q("SELECT id,name,role,team,grants,active FROM staff")).map((u) => ({
+        ...u,
+        active: Boolean(u.active),
+        grants: JSON.parse(u.grants || "[]"),
+      })),
+    );
   const runSync = async () => {
     try {
       const result = await sync();
@@ -133,12 +148,12 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
     }
   };
   const timer = portal
-    ? setInterval(() => runSync().catch(() => {}), 60000).unref()
+    ? setInterval(() => runSync().catch(() => { }), 60000).unref()
     : null;
   const companySyncInterval = Number(env.RISKRULE_SYNC_INTERVAL_MS || 120000);
   const companyTimer =
     !multiInstance && (companyBridge?.isConfigured() || coreDbPool) && companySyncInterval >= 15000
-      ? setInterval(() => companySync().then(() => bump()).catch(() => {}), companySyncInterval).unref()
+      ? setInterval(() => companySync().then(() => bump()).catch(() => { }), companySyncInterval).unref()
       : null;
 
   const sessionCookie = "crm_session";
@@ -152,20 +167,27 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
     "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
     age +
     (secure ? "; Secure" : "");
+  const stateTagFor = (userId) =>
+    multiInstance
+      ? true
+      : `"${revision}.${today()}.${Math.floor(Date.now() / 3600000)}.${syncError ? 1 : 0}.${userId}"`;
   async function signIn(q, userId, req = null) {
     const token = randomBytes(32).toString("hex");
     const ts = now();
-    await q("DELETE FROM sessions WHERE expires<=?", ts);
-    await q(
-      "INSERT INTO sessions(token,user_id,expires,created_at,last_seen_at,user_agent,ip_address) VALUES(?,?,?,?,?,?,?)",
-      digest(token),
-      userId,
-      new Date(Date.now() + SESSION_SECONDS * 1000).toISOString(),
-      ts,
-      ts,
-      req ? String(req.headers["user-agent"] || "").slice(0, 180) : "",
-      req ? clientAddress(req).slice(0, 64) : "",
-    );
+    const ops = [
+      q(
+        "INSERT INTO sessions(token,user_id,expires,created_at,last_seen_at,user_agent,ip_address) VALUES(?,?,?,?,?,?,?)",
+        digest(token),
+        userId,
+        new Date(Date.now() + SESSION_SECONDS * 1000).toISOString(),
+        ts,
+        ts,
+        req ? String(req.headers["user-agent"] || "").slice(0, 180) : "",
+        req ? clientAddress(req).slice(0, 64) : "",
+      ),
+    ];
+    if (Math.random() < 0.1) ops.push(q("DELETE FROM sessions WHERE expires<=?", ts));
+    await Promise.all(ops);
     return token;
   }
   /* The address that rate limits apply to. Forwarded headers are only believed behind a trusted proxy. */
@@ -290,7 +312,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
               ts,
               ts,
             ),
-          ).catch(() => {});
+          ).catch(() => { });
           throw err;
         }
       }
@@ -359,7 +381,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
               ts,
               ts,
             ),
-          ).catch(() => {});
+          ).catch(() => { });
           throw err;
         }
       }
@@ -381,13 +403,21 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
         return await serveStatic(req, res, path);
       if (!path.startsWith("/api/")) fail("Page unavailable.", 404);
       const token = (req.headers.cookie || "").match(sessionPattern)?.[1] || "";
+      const tokenDigest = token ? digest(token) : "";
       async function identify(q) {
+        if (!tokenDigest) fail("Please sign in.", 401);
+        const cached = cache.getSession(tokenDigest);
+        if (cached) {
+          await q.setActor?.(cached);
+          return cached;
+        }
         const [s] = await q(
           "SELECT staff.id,staff.role FROM sessions JOIN staff ON sessions.user_id=staff.id WHERE token=? AND expires>? AND staff.active=1",
-          digest(token),
+          tokenDigest,
           now(),
         );
         if (!s) fail("Please sign in.", 401);
+        cache.setSession(tokenDigest, s);
         await q.setActor?.(s);
         return s;
       }
@@ -397,14 +427,16 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
         if (!token) fail("Please sign in.", 401);
         await db.tx(identify, { readOnly: true });
         await oreo.checkDatabase();
-        if (req.method === 'GET' && path === '/api/oreo/preferences') return send(200, {...await oreo.preferences(), capabilities:{three:env.OREO_3D_ENABLED!=='0',voice:false}});
+        if (req.method === 'GET' && path === '/api/oreo/preferences') return send(200, { ...await oreo.preferences(), capabilities: { three: env.OREO_3D_ENABLED !== '0', voice: false } });
         if (req.method === 'GET' && path === '/api/oreo/history') return send(200, await oreo.history());
       }
       if (req.method === "GET" && path === "/api/setup")
         return send(200, {
-          required: await db.tx(
-            async (q) => !(await q("SELECT id FROM staff LIMIT 1")).length,
-            { readOnly: true },
+          required: await cache.getReference("setup:required", () =>
+            db.tx(
+              async (q) => !(await q("SELECT id FROM staff LIMIT 1")).length,
+              { readOnly: true },
+            ),
           ),
         });
       if (req.method === "GET" && path === "/api/events") {
@@ -421,10 +453,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
           const [att] = await q("SELECT * FROM attachments WHERE id=?", attId);
           if (!att) fail("Attachment unavailable.", 404);
           if (att.ownerKind === "ticket") {
-            const staffRows = (await q("SELECT id,role,team,active FROM staff")).map((u) => ({
-              ...u,
-              active: Boolean(u.active),
-            }));
+            const staffRows = await getStaffDirectory(q);
             const me = staffRows.find((u) => u.id === user.id);
             const [t] = await q("SELECT * FROM support_tickets WHERE id=?", att.ownerId);
             if (!t || !ticketVisible(me, t, staffRows)) fail("Attachment forbidden.", 403);
@@ -463,29 +492,56 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
       if (req.method === "GET" && path === "/api/leads") {
         const result = await db.tx(async (q) => {
           const user = await identify(q);
+          const staffRows = await getStaffDirectory(q);
+          const me = staffRows.find((u) => u.id === user.id) || user;
           const page = Math.max(1, Number(url.searchParams.get("page") || 1));
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 25)));
           const qStr = String(url.searchParams.get("q") || "").trim().toLowerCase();
           const stageFilter = String(url.searchParams.get("stage") || "").trim();
-          const full = await state(q, user.id, digest(token));
-          const filtered = full.leads.filter((l) => {
-            if (l.archivedAt) return false;
-            if (stageFilter && l.stage !== stageFilter) return false;
-            if (qStr) {
-              return [l.name, l.email, l.phone, l.customerCode, l.source]
-                .join(" ")
-                .toLowerCase()
-                .includes(qStr);
+          const canAssignLeads =
+            ["Owner", "Manager"].includes(me.role) ||
+            (me.role === "HR" && (me.grants || []).includes("assign"));
+          const whereParts = ["archived_at=''"];
+          const params = [];
+          if (me.role !== "Owner") {
+            const scopeOr = ["assignee_id=?"];
+            params.push(me.id);
+            if (canAssignLeads) scopeOr.push("(assignee_id IS NULL AND private=0)");
+            if (me.role === "Manager") {
+              scopeOr.push("assignee_id IN (SELECT id FROM staff WHERE team=?)");
+              params.push(me.team);
             }
-            return true;
-          });
+            whereParts.push("(" + scopeOr.join(" OR ") + ")");
+          }
+          if (stageFilter) {
+            whereParts.push("stage=?");
+            params.push(stageFilter);
+          }
+          if (qStr) {
+            const like = `%${qStr}%`;
+            whereParts.push(
+              "(LOWER(COALESCE(name,'')) LIKE ? OR LOWER(COALESCE(email,'')) LIKE ? OR LOWER(COALESCE(phone,'')) LIKE ? OR LOWER(COALESCE(customer_code,'')) LIKE ? OR LOWER(COALESCE(source,'')) LIKE ?)",
+            );
+            params.push(like, like, like, like, like);
+          }
+          const whereSql = " WHERE " + whereParts.join(" AND ");
           const offset = (page - 1) * limit;
+          const [[cntRow], rows] = await Promise.all([
+            q("SELECT COUNT(*) AS cnt FROM leads" + whereSql, ...params),
+            q(
+              "SELECT * FROM leads" + whereSql + " ORDER BY created_at DESC LIMIT ? OFFSET ?",
+              ...params,
+              limit,
+              offset,
+            ),
+          ]);
+          const total = Number(cntRow?.cnt || 0);
           return {
-            items: filtered.slice(offset, offset + limit),
-            total: filtered.length,
+            items: rows.map((l) => ({ ...l, private: Boolean(l.private) })),
+            total,
             page,
             limit,
-            pages: Math.max(1, Math.ceil(filtered.length / limit)),
+            pages: Math.max(1, Math.ceil(total / limit)),
           };
         }, { readOnly: true });
         return send(200, result);
@@ -493,30 +549,90 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
       if (req.method === "GET" && path === "/api/tickets") {
         const result = await db.tx(async (q) => {
           const user = await identify(q);
+          const staffRows = await getStaffDirectory(q);
+          const userById = new Map(staffRows.map((u) => [u.id, u]));
+          const me = userById.get(user.id) || user;
           const page = Math.max(1, Number(url.searchParams.get("page") || 1));
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 25)));
           const statusFilter = String(url.searchParams.get("status") || "").trim();
           const priorityFilter = String(url.searchParams.get("priority") || "").trim();
           const qStr = String(url.searchParams.get("q") || "").trim().toLowerCase();
-          const full = await state(q, user.id, digest(token));
-          const filtered = full.tickets.filter((t) => {
-            if (statusFilter && t.status !== statusFilter) return false;
-            if (priorityFilter && t.priority !== priorityFilter) return false;
-            if (qStr) {
-              return [t.code, t.customerName, t.customerEmail, t.subject, t.category, t.broker]
-                .join(" ")
-                .toLowerCase()
-                .includes(qStr);
+          const whereParts = [];
+          const params = [];
+          if (me.role !== "Owner" && me.role !== "HR") {
+            whereParts.push(
+              "(assignee_id=? OR created_by=? OR escalated_to=? OR assignee_id IS NULL OR assignee_id IN (SELECT id FROM staff WHERE team=?))",
+            );
+            params.push(me.id, me.id, me.id, me.team);
+          }
+          if (statusFilter) {
+            whereParts.push("status=?");
+            params.push(statusFilter);
+          }
+          if (priorityFilter) {
+            whereParts.push("priority=?");
+            params.push(priorityFilter);
+          }
+          if (qStr) {
+            const like = `%${qStr}%`;
+            const numMatch = qStr.match(/^#?(\d+)$/);
+            const rrMatch = qStr.match(/^rr-t-0*(\d+)$/);
+            const num = numMatch ? Number(numMatch[1]) : rrMatch ? Number(rrMatch[1]) : null;
+            if (num !== null && Number.isFinite(num)) {
+              whereParts.push(
+                "(ticket_number=? OR LOWER(COALESCE(customer_name,'')) LIKE ? OR LOWER(COALESCE(customer_email,'')) LIKE ? OR LOWER(COALESCE(subject,'')) LIKE ? OR LOWER(COALESCE(category,'')) LIKE ? OR LOWER(COALESCE(broker,'')) LIKE ?)",
+              );
+              params.push(num, like, like, like, like, like);
+            } else {
+              whereParts.push(
+                "(LOWER(COALESCE(customer_name,'')) LIKE ? OR LOWER(COALESCE(customer_email,'')) LIKE ? OR LOWER(COALESCE(subject,'')) LIKE ? OR LOWER(COALESCE(category,'')) LIKE ? OR LOWER(COALESCE(broker,'')) LIKE ?)",
+              );
+              params.push(like, like, like, like, like);
             }
-            return true;
-          });
+          }
+          const whereSql = whereParts.length ? " WHERE " + whereParts.join(" AND ") : "";
+          const orderSql =
+            " ORDER BY CASE status WHEN 'Open' THEN 0 WHEN 'Assigned' THEN 1 WHEN 'Escalated' THEN 2 WHEN 'In Progress' THEN 3 WHEN 'Waiting on Customer' THEN 4 WHEN 'Resolved' THEN 5 ELSE 6 END, CASE priority WHEN 'Urgent' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END, updated_at DESC";
           const offset = (page - 1) * limit;
+          const [[cntRow], rows] = await Promise.all([
+            q("SELECT COUNT(*) AS cnt FROM support_tickets" + whereSql, ...params),
+            q(
+              "SELECT * FROM support_tickets" + whereSql + orderSql + " LIMIT ? OFFSET ?",
+              ...params,
+              limit,
+              offset,
+            ),
+          ]);
+          const total = Number(cntRow?.cnt || 0);
+          const nowMs = Date.now();
+          const items = rows.map((t) => {
+            const active = !["Resolved", "Closed"].includes(t.status);
+            const dueMs = Date.parse(t.slaDueAt);
+            const slaState = !active
+              ? t.resolvedAt && Date.parse(t.resolvedAt) <= dueMs
+                ? "Met"
+                : "Completed"
+              : nowMs > dueMs
+                ? "Breached"
+                : dueMs - nowMs <= 60 * 60 * 1000
+                  ? "At risk"
+                  : "On track";
+            return {
+              ...t,
+              code: ticketCode(t.ticketNumber),
+              assigneeName: userById.get(t.assigneeId)?.name || "Unassigned",
+              escalatedToName: userById.get(t.escalatedTo)?.name || "",
+              createdByName: userById.get(t.createdBy)?.name || "Customer Portal",
+              canEdit: canEditTicket(me, t, staffRows),
+              slaState,
+            };
+          });
           return {
-            items: filtered.slice(offset, offset + limit),
-            total: filtered.length,
+            items,
+            total,
             page,
             limit,
-            pages: Math.max(1, Math.ceil(filtered.length / limit)),
+            pages: Math.max(1, Math.ceil(total / limit)),
           };
         }, { readOnly: true });
         return send(200, result);
@@ -567,22 +683,63 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
       }
       if (req.method === "GET" && path === "/api/state") {
         if (!token) fail("Please sign in.", 401);
+        const cachedUser = cache.getSession(tokenDigest);
+        if (cachedUser) {
+          const fastTag = stateTagFor(cachedUser.id);
+          if (fastTag !== true && req.headers["if-none-match"] === fastTag) {
+            res.writeHead(304, { ETag: fastTag, "Cache-Control": "no-store" });
+            return res.end();
+          }
+          if (fastTag !== true) {
+            const snap = cache.getSnapshot(fastTag);
+            if (snap) {
+              res.setHeader(
+                "Server-Timing",
+                "app;dur=" + Math.round(Number(process.hrtime.bigint() - began) / 1e5) / 10,
+              );
+              return sendBytes(
+                req,
+                res,
+                200,
+                snap.raw,
+                { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+                { compress: true, etag: fastTag, precompressed: snap },
+              );
+            }
+          }
+        }
         // Identify and build the snapshot in one transaction: one connection checkout, fewer round trips.
         const snapshot = await db.tx(
           async (q) => {
             const user = await identify(q);
             // Time-based parts of the snapshot (due today, 24-hour assignment notices) are covered by the date and hour.
-            const tag = multiInstance
-              ? true
-              : `"${revision}.${today()}.${Math.floor(Date.now() / 3600000)}.${syncError ? 1 : 0}.${user.id}"`;
+            const tag = stateTagFor(user.id);
             if (tag !== true && req.headers["if-none-match"] === tag) return { tag };
-            return { tag, result: await state(q, user.id, digest(token)) };
+            if (tag !== true) {
+              const snap = cache.getSnapshot(tag);
+              if (snap) return { tag, snap };
+            }
+            return { tag, result: await state(q, user.id, tokenDigest, { cache }) };
           },
-          { readOnly: true },
+          { readOnly: true, actor: cachedUser || null },
         );
-        if (!snapshot.result) {
+        if (!snapshot.result && !snapshot.snap) {
           res.writeHead(304, { ETag: snapshot.tag, "Cache-Control": "no-store" });
           return res.end();
+        }
+        res.setHeader(
+          "Server-Timing",
+          "app;dur=" + Math.round(Number(process.hrtime.bigint() - began) / 1e5) / 10,
+        );
+        if (snapshot.snap) {
+          return sendBytes(
+            req,
+            res,
+            200,
+            snapshot.snap.raw,
+            { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+            { compress: true, etag: snapshot.tag, precompressed: snapshot.snap },
+          );
         }
         const { result } = snapshot;
         if (syncError && result.me.role === "Owner")
@@ -591,32 +748,53 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
             kind: "page",
             page: "Plans & Tiers",
           });
-        res.setHeader(
-          "Server-Timing",
-          "app;dur=" + Math.round(Number(process.hrtime.bigint() - began) / 1e5) / 10,
-        );
-        return send(200, { ...result, portalEnabled: Boolean(portal), capabilities: commsCapabilities(env) }, { etag: snapshot.tag });
+        const payload = { ...result, portalEnabled: Boolean(portal), capabilities: commsCapabilities(env) };
+        if (snapshot.tag !== true) {
+          const bundle = compressBundle(Buffer.from(JSON.stringify(payload)));
+          cache.setSnapshot(snapshot.tag, bundle);
+          return sendBytes(
+            req,
+            res,
+            200,
+            bundle.raw,
+            { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+            { compress: true, etag: snapshot.tag, precompressed: bundle },
+          );
+        }
+        return send(200, payload, { etag: snapshot.tag });
       }
       if (req.method === "GET" && path === "/api/bootstrap") {
         if (!token) fail("Please sign in.", 401);
+        const cachedUser = cache.getSession(tokenDigest);
+        const bootKey = cachedUser ? `boot:${cachedUser.id}:${revision}:${today()}` : "";
+        const cachedBoot = bootKey ? cache.dashboards.get(bootKey) : undefined;
+        if (cachedBoot) return send(200, cachedBoot);
         const result = await db.tx(async (q) => {
           const user = await identify(q);
-          return getBootstrap(q, user.id);
+          return cache.getDashboard(`boot:${user.id}:${revision}:${today()}`, () =>
+            getBootstrap(q, user.id),
+          );
         }, { readOnly: true });
         return send(200, result);
       }
       if (req.method === "GET" && path === "/api/dashboard") {
         if (!token) fail("Please sign in.", 401);
+        const cachedUser = cache.getSession(tokenDigest);
+        const dashKey = cachedUser ? `dash:${cachedUser.id}:${revision}:${today()}` : "";
+        const cachedDash = dashKey ? cache.dashboards.get(dashKey) : undefined;
+        if (cachedDash) return send(200, cachedDash);
         const result = await db.tx(async (q) => {
           const user = await identify(q);
-          return getDashboard(q, user.id);
+          return cache.getDashboard(`dash:${user.id}:${revision}:${today()}`, () =>
+            getDashboard(q, user.id),
+          );
         }, { readOnly: true });
         return send(200, result);
       }
       if (req.method === "GET" && path === "/api/customers") {
         const result = await db.tx(async (q) => {
           const user = await identify(q);
-          const users = await q("SELECT id,name,role,team,active FROM staff");
+          const users = await getStaffDirectory(q);
           const me = users.find((u) => u.id === user.id);
           const page = Math.max(1, Number(url.searchParams.get("page") || 1));
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 25)));
@@ -629,7 +807,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
         const custKey = decodeURIComponent(path.split("/")[3]);
         const result = await db.tx(async (q) => {
           const user = await identify(q);
-          const users = await q("SELECT id,name,role,team,active FROM staff");
+          const users = await getStaffDirectory(q);
           const me = users.find((u) => u.id === user.id);
           return getCustomer360(q, me, users, custKey);
         }, { readOnly: true });
@@ -704,16 +882,16 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 40)));
           const items = before
             ? await q(
-                "SELECT * FROM team_messages WHERE conversation_id=? AND created_at<? ORDER BY created_at DESC LIMIT ?",
-                convId,
-                before,
-                limit,
-              )
+              "SELECT * FROM team_messages WHERE conversation_id=? AND created_at<? ORDER BY created_at DESC LIMIT ?",
+              convId,
+              before,
+              limit,
+            )
             : await q(
-                "SELECT * FROM team_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT ?",
-                convId,
-                limit,
-              );
+              "SELECT * FROM team_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT ?",
+              convId,
+              limit,
+            );
           return { items: items.reverse(), hasMore: items.length === limit };
         }, { readOnly: true });
         return send(200, result);
@@ -859,13 +1037,13 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
         res.on('close', () => controller.abort());
         const emit = (event, value) => {
           if (res.destroyed) return;
-          if (!res.headersSent) res.writeHead(200, {'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});
+          if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
           res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`);
         };
         try { await oreo.ask(input, emit, controller.signal); }
         catch (error) {
           if (!res.headersSent) throw error;
-          emit('error', {message:error.status ? error.message : 'The answer could not be completed. Try again.'});
+          emit('error', { message: error.status ? error.message : 'The answer could not be completed. Try again.' });
         }
         return res.end();
       }
@@ -948,10 +1126,11 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
           await q("UPDATE password_resets SET used_at=? WHERE token_hash=?", now(), rec.tokenHash);
           await q("DELETE FROM sessions WHERE user_id=?", rec.userId);
         });
+        cache.invalidateAllSessions();
         bump();
         return send(200, { ok: true });
       }
-      if (path === "/api/login" || path === "/api/setup") {
+      if (path === "/api/setup") {
         const addr = clientAddress(req);
         const account = String(input.email || "").trim().toLowerCase().slice(0, 254);
         const throttled = await db.tx(async (q) => {
@@ -973,58 +1152,174 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
           fail("Too many sign-in attempts. Try again later.", 429);
         }
         const key = await db.tx(async (q) => {
-          if (path === "/api/setup") {
-            if (
-              !localHost ||
-              !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress)
-            )
-              fail("Create the Owner account from localhost.", 403);
-            const ownerId = await bootstrap(q, input);
-            await resetPersistentRateLimit(q, "ip:" + addr);
-            await resetPersistentRateLimit(q, "account:" + account);
-            bump();
-            return signIn(q, ownerId, req);
-          }
-          const [user] = await q("SELECT * FROM staff WHERE email=? AND active=1", account);
-          const valid = verifyPassword(input.password, user?.hash ?? decoyHash());
-          if (!user || !valid) fail("Incorrect email or password.", 401);
-          if (user.totpEnabled) {
-            const code = String(input.totp || "").trim();
-            if (!code) {
-              const e = new Error("Enter your 6-digit authenticator code.");
-              e.status = 401;
-              e.totpRequired = true;
-              throw e;
-            }
-            const okTotp = verifyTotp(user.totpSecret, code);
-            let okRecovery = false;
-            if (!okTotp) {
-              const hashes = JSON.parse(user.recoveryCodesHash || "[]");
-              const candidateHash = hashRecoveryCode(code);
-              const idx = hashes.indexOf(candidateHash);
-              if (idx >= 0) {
-                okRecovery = true;
-                hashes.splice(idx, 1);
-                await q(
-                  "UPDATE staff SET recovery_codes_hash=? WHERE id=?",
-                  JSON.stringify(hashes),
-                  user.id,
-                );
-              }
-            }
-            if (!okTotp && !okRecovery) fail("Invalid authenticator or recovery code.", 401);
-          }
+          if (
+            !localHost ||
+            !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress)
+          )
+            fail("Create the Owner account from localhost.", 403);
+          const ownerId = await bootstrap(q, input);
           await resetPersistentRateLimit(q, "ip:" + addr);
           await resetPersistentRateLimit(q, "account:" + account);
-          return signIn(q, user.id, req);
+          bump();
+          return signIn(q, ownerId, req);
         });
         byAddress.reset("ip:" + addr);
         byAccount.reset("account:" + account);
         res.setHeader("Set-Cookie", cookie(key, SESSION_SECONDS));
         return send(200, { ok: true });
       }
+      if (path === "/api/login") {
+        const addr = clientAddress(req);
+        const account = String(input.email || "").trim().toLowerCase().slice(0, 254);
+        const nowMs = Date.now();
+        const windowMs = 10 * 60 * 1000;
+        const rateStatus = (row, limit) => {
+          if (!row) return { blocked: false };
+          const start = Date.parse(row.windowStart);
+          if (!Number.isFinite(start) || nowMs - start >= windowMs) return { blocked: false };
+          if (Number(row.attempts || 0) >= limit) {
+            return {
+              blocked: true,
+              retryAfter: Math.max(1, Math.ceil((start + windowMs - nowMs) / 1000)),
+            };
+          }
+          return { blocked: false };
+        };
+
+        // 1. Batched read-only preflight: checks both rate limits + fetches user in 1 DB round-trip.
+        const { rIpRow, rAccRow, user } = await db.tx(
+          async (q) => {
+            const [[rIpRow], [rAccRow], [user]] = await Promise.all([
+              q("SELECT attempts,window_start FROM auth_rate_limits WHERE scope_key=?", "ip:" + addr),
+              q("SELECT attempts,window_start FROM auth_rate_limits WHERE scope_key=?", "account:" + account),
+              q("SELECT id,role,hash,totp_enabled,totp_secret,recovery_codes_hash FROM staff WHERE email=? AND active=1", account),
+            ]);
+            return { rIpRow, rAccRow, user };
+          },
+          { readOnly: true },
+        );
+
+        const ipCheck = rateStatus(rIpRow, 20);
+        if (ipCheck.blocked) {
+          res.setHeader("Retry-After", ipCheck.retryAfter);
+          logger.warn("sign-in throttled", { id, scope: "ip" });
+          fail("Too many sign-in attempts. Try again later.", 429);
+        }
+        const accCheck = rateStatus(rAccRow, 8);
+        if (accCheck.blocked) {
+          res.setHeader("Retry-After", accCheck.retryAfter);
+          logger.warn("sign-in throttled", { id, scope: "account" });
+          fail("Too many sign-in attempts. Try again later.", 429);
+        }
+
+        const recordFailure = async () => {
+          await db.tx(async (q) => {
+            await Promise.all([
+              hitPersistentRateLimit(q, "ip:" + addr, { limit: 20, windowMs, nowMs }),
+              hitPersistentRateLimit(q, "account:" + account, { limit: 8, windowMs, nowMs }),
+            ]);
+          });
+        };
+
+        const valid = verifyPassword(input.password, user?.hash ?? decoyHash());
+        if (!user || !valid) {
+          await recordFailure();
+          fail("Incorrect email or password.", 401);
+        }
+
+        let updatedRecoveryHashes = null;
+        if (user.totpEnabled) {
+          const code = String(input.totp || "").trim();
+          if (!code) {
+            await recordFailure();
+            const e = new Error("Enter your 6-digit authenticator code.");
+            e.status = 401;
+            e.totpRequired = true;
+            throw e;
+          }
+          const okTotp = verifyTotp(user.totpSecret, code);
+          let okRecovery = false;
+          if (!okTotp) {
+            const hashes = JSON.parse(user.recoveryCodesHash || "[]");
+            const candidateHash = hashRecoveryCode(code);
+            const idx = hashes.indexOf(candidateHash);
+            if (idx >= 0) {
+              okRecovery = true;
+              hashes.splice(idx, 1);
+              updatedRecoveryHashes = JSON.stringify(hashes);
+            }
+          }
+          if (!okTotp && !okRecovery) {
+            await recordFailure();
+            fail("Invalid authenticator or recovery code.", 401);
+          }
+        }
+
+        const wantState = input.includeState === true;
+        const tag = stateTagFor(user.id);
+        const cachedSnap = wantState && tag !== true ? cache.getSnapshot(tag) : undefined;
+
+        const { key, statePayload } = await db.tx(
+          async (q) => {
+            const ops = [];
+            if (updatedRecoveryHashes !== null) {
+              ops.push(
+                q("UPDATE staff SET recovery_codes_hash=? WHERE id=?", updatedRecoveryHashes, user.id),
+              );
+            }
+            if (rIpRow) ops.push(resetPersistentRateLimit(q, "ip:" + addr));
+            if (rAccRow) ops.push(resetPersistentRateLimit(q, "account:" + account));
+            if (ops.length) await Promise.all(ops);
+            const sessionKey = await signIn(q, user.id, req);
+            let builtState = null;
+            if (wantState && !cachedSnap) {
+              builtState = await state(q, user.id, digest(sessionKey), { cache });
+              if (syncError && builtState.me.role === "Owner") {
+                builtState.notifications.unshift({
+                  message: syncError,
+                  kind: "page",
+                  page: "Plans & Tiers",
+                });
+              }
+              builtState = {
+                ...builtState,
+                portalEnabled: Boolean(portal),
+                capabilities: commsCapabilities(env),
+              };
+            }
+            return { key: sessionKey, statePayload: builtState };
+          },
+          { actor: { id: user.id, role: user.role } },
+        );
+
+        const newTokenDigest = digest(key);
+        cache.setSession(newTokenDigest, { id: user.id, role: user.role });
+        byAddress.reset("ip:" + addr);
+        byAccount.reset("account:" + account);
+        res.setHeader("Set-Cookie", cookie(key, SESSION_SECONDS));
+
+        if (wantState) {
+          if (cachedSnap) {
+            return send(200, {
+              ok: true,
+              etag: tag === true ? "" : tag,
+              state: JSON.parse(cachedSnap.raw.toString("utf8")),
+            });
+          }
+          if (statePayload && tag !== true) {
+            cache.setSnapshot(tag, compressBundle(Buffer.from(JSON.stringify(statePayload))));
+          }
+          return send(200, {
+            ok: true,
+            etag: tag === true ? "" : tag,
+            state: statePayload,
+          });
+        }
+        return send(200, { ok: true });
+      }
       if (path === "/api/logout") {
-        await db.tx((q) => q("DELETE FROM sessions WHERE token=?", digest(token)));
+        if (tokenDigest) await db.deleteSession(tokenDigest);
+        cache.invalidateSession(tokenDigest);
         res.setHeader("Set-Cookie", cookie("", 0));
         return send(200, { ok: true });
       }
@@ -1169,13 +1464,13 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
           const payoutId = decodeURIComponent(path.split("/")[5]);
           const out = await requireBridge().updateAffiliatePayoutStatus(payoutId, input.status, input.notes || "");
           await auditCompany("Updated company affiliate payout", payoutId, "", String(input.status || ""));
-          companySync().then(() => bump()).catch(() => {});
+          companySync().then(() => bump()).catch(() => { });
           return send(200, out);
         }
         if (path === "/api/company/affiliates/direct-payout" && req.method === "POST") {
           const out = await requireBridge().directAffiliatePayout(input);
           await auditCompany("Issued direct company affiliate payout", String(input.affiliateId || ""), "", `₹${input.amount || 0}`);
-          companySync().then(() => bump()).catch(() => {});
+          companySync().then(() => bump()).catch(() => { });
           return send(200, out);
         }
         if (path === "/api/company/settings" && req.method === "PATCH") {
@@ -1217,9 +1512,16 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
         act(q, (await identify(q)).id, input, {
           uploads,
           env,
-          tokenDigest: digest(token),
+          tokenDigest,
         }),
       );
+      if (
+        ["staff", "offboardEmployee", "revokeSession", "changePassword", "totpEnable", "totpDisable", "restoreBackup"].includes(
+          input.action,
+        )
+      ) {
+        cache.invalidateAllSessions();
+      }
       bump();
       return send(200, { ok: true, ...outcome });
     } catch (error) {
@@ -1235,10 +1537,10 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
         error.status
           ? { error: error.message, ...(error.totpRequired ? { totpRequired: true } : {}) }
           : {
-              error: conflict
-                ? "A matching record already exists."
-                : "Unable to complete the request.",
-            },
+            error: conflict
+              ? "A matching record already exists."
+              : "Unable to complete the request.",
+          },
       );
     }
   });
@@ -1251,7 +1553,7 @@ export async function makeServer({ location, env = {}, logger = silentLogger }) 
       clearInterval(timer);
       clearInterval(companyTimer);
       events.closeAll();
-      await coreDbPool?.end().catch(() => {});
+      await coreDbPool?.end().catch(() => { });
       await db.close();
     },
     db,
@@ -1273,9 +1575,15 @@ export async function run(env = process.env) {
     throw Error("Set an HTTPS CRM_PUBLIC_ORIGIN before external hosting.");
   const logger = createLogger({ level: env.CRM_LOG_LEVEL || "info" });
   const app = await makeServer({ location, env, logger });
-  app.server.listen(port, host, () =>
-    console.log("RiskRule CRM running at http://" + host + ":" + port + "/"),
-  );
+  app.server.listen(port, host, () => {
+    console.log("RiskRule CRM running at http://" + host + ":" + port + "/");
+    // Pre-warm DB connection & shared reference caches in background so the first open doesn't pay cold DB latency.
+    app.db
+      .tx(async (q) => {
+        await q("SELECT 1");
+      }, { readOnly: true })
+      .catch(() => { });
+  });
   let stopping = false;
   const stop = (signal) => {
     if (stopping) return;

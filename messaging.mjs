@@ -3,7 +3,7 @@ import { now, fail, requireAccess, str, required } from "./validation.mjs";
 
 export const AVAILABILITY_STATUSES = ["Available", "Busy", "In Call", "Away"];
 
-export async function messagingState(q, me, users) {
+export async function messagingState(q, me, users, { cache = null } = {}) {
   const userById = new Map(users.map((u) => [u.id, u]));
   const teamDirectory = users
     .filter((u) => u.active)
@@ -27,28 +27,47 @@ export async function messagingState(q, me, users) {
     memberships.map((m) => [m.conversationId, m.lastReadAt || ""]),
   );
 
-  const rawConvs = myConvIds.size
-    ? (
-        await q("SELECT * FROM conversations ORDER BY updated_at DESC")
-      ).filter((c) => myConvIds.has(c.id))
-    : [];
-  const allMembers = myConvIds.size
-    ? (await q("SELECT * FROM conversation_members")).filter((m) =>
-        myConvIds.has(m.conversationId),
-      )
-    : [];
-  const rawTeamMsgs = myConvIds.size
-    ? (await q("SELECT * FROM team_messages ORDER BY created_at ASC")).filter(
-        (m) => myConvIds.has(m.conversationId),
-      )
-    : [];
-  const chatAttachments = myConvIds.size
-    ? (
-        await q(
-          "SELECT * FROM attachments WHERE owner_kind='message' ORDER BY created_at DESC",
-        )
-      ).filter((a) => myConvIds.has(a.ownerId))
-    : [];
+  const convIdList = [...myConvIds];
+  const useInFilter = convIdList.length > 0 && convIdList.length <= 200;
+  const ph = useInFilter ? convIdList.map(() => "?").join(",") : "";
+
+  const loadAnnouncements = async () =>
+    (await q("SELECT * FROM announcements ORDER BY pinned DESC, created_at DESC LIMIT 30")).map(
+      (a) => ({ ...a, pinned: Boolean(a.pinned) }),
+    );
+
+  const [rawConvs, allMembers, rawTeamMsgs, chatAttachments, announcements] =
+    await Promise.all([
+      myConvIds.size
+        ? useInFilter
+          ? q(`SELECT * FROM conversations WHERE id IN (${ph}) ORDER BY updated_at DESC`, ...convIdList)
+          : q("SELECT * FROM conversations ORDER BY updated_at DESC").then((rows) =>
+              rows.filter((c) => myConvIds.has(c.id)),
+            )
+        : Promise.resolve([]),
+      myConvIds.size
+        ? useInFilter
+          ? q(`SELECT * FROM conversation_members WHERE conversation_id IN (${ph})`, ...convIdList)
+          : q("SELECT * FROM conversation_members").then((rows) =>
+              rows.filter((m) => myConvIds.has(m.conversationId)),
+            )
+        : Promise.resolve([]),
+      myConvIds.size
+        ? useInFilter
+          ? q(`SELECT * FROM team_messages WHERE conversation_id IN (${ph}) ORDER BY created_at ASC`, ...convIdList)
+          : q("SELECT * FROM team_messages ORDER BY created_at ASC").then((rows) =>
+              rows.filter((m) => myConvIds.has(m.conversationId)),
+            )
+        : Promise.resolve([]),
+      myConvIds.size
+        ? useInFilter
+          ? q(`SELECT * FROM attachments WHERE owner_kind='message' AND owner_id IN (${ph}) ORDER BY created_at DESC`, ...convIdList)
+          : q("SELECT * FROM attachments WHERE owner_kind='message' ORDER BY created_at DESC").then((rows) =>
+              rows.filter((a) => myConvIds.has(a.ownerId)),
+            )
+        : Promise.resolve([]),
+      cache ? cache.getReference("announcements:top", loadAnnouncements) : loadAnnouncements(),
+    ]);
 
   const membersByConv = new Map();
   for (const m of allMembers) {
@@ -101,12 +120,6 @@ export async function messagingState(q, me, users) {
         : null,
     };
   });
-
-  const announcements = (
-    await q(
-      "SELECT * FROM announcements ORDER BY pinned DESC, created_at DESC LIMIT 30",
-    )
-  ).map((a) => ({ ...a, pinned: Boolean(a.pinned) }));
 
   return {
     conversations,
