@@ -6,6 +6,9 @@ let stateTag = "";
 export const forgetState = () => {
   stateTag = "";
 };
+export const setStateTag = (tag) => {
+  stateTag = tag || "";
+};
 
 /* Reads give up after this long so a stalled connection ends in a clear message
    instead of a page that never finishes. Writes are never cut short, because a

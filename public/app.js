@@ -24,7 +24,7 @@ import {
   companyState,
   set,
 } from "./core/state.mjs";
-import { api, apiRequest, forgetState, command, uploadAttachment } from "./core/api.mjs";
+import { api, apiRequest, forgetState, setStateTag, command, uploadAttachment } from "./core/api.mjs";
 import { hooks } from "./core/hooks.mjs";
 import { takeBootState, bootFinished, applyTheme } from "./core/boot.mjs";
 import { toast, showDialog, clearSubmit, submitHandler, download } from "./core/dialog.mjs";
@@ -93,18 +93,21 @@ function startEvents() {
   }
 }
 let hydratedForUser = "";
-async function refresh(early = null) {
+async function refresh(early = null, prefetched = null) {
   const scrollChat = root.querySelector(".chat-messages")?.scrollTop ?? null;
   const scrollThread = root.querySelector(".ticket-thread")?.scrollTop ?? null;
-  const next = await api("state", undefined, { early });
+  const next = prefetched?.state || (await api("state", undefined, { early }));
+  if (prefetched?.etag) setStateTag(prefetched.etag);
   set({ data: next, permission: permissions(next.me) });
   render();
   startEvents();
   if (next.me?.id && hydratedForUser !== next.me.id) {
     hydratedForUser = next.me.id;
-    notesService.hydrate(next.me.id, render);
-    complaintsService.hydrate(render);
-    if (["Owner", "HR"].includes(next.me.role)) aiAssignmentContract.hydrate(render);
+    const jobs = [notesService.hydrate(next.me.id), complaintsService.hydrate()];
+    if (["Owner", "HR"].includes(next.me.role)) jobs.push(aiAssignmentContract.hydrate());
+    Promise.allSettled(jobs).then(() => {
+      if (data?.me?.id === next.me.id) render();
+    });
   }
   if (scrollChat != null) {
     const el = root.querySelector(".chat-messages");
@@ -599,6 +602,7 @@ function redraw(focusId = "") {
 
 /* ---------- Unauthenticated Entry: Clean Sign-in & First-Run Setup ---------- */
 function signInScreen(isSetup) {
+  hydratedForUser = "";
   window.dispatchEvent(new CustomEvent('crm:identity', { detail: null }));
   stopEvents();
   forgetState();
@@ -1563,36 +1567,50 @@ document.addEventListener("click", async (event) => {
   }
 });
 
+let redrawTimer = null;
+function scheduleRedraw(focusId, delay = 120) {
+  clearTimeout(redrawTimer);
+  redrawTimer = setTimeout(() => {
+    redrawTimer = null;
+    redraw(focusId);
+  }, delay);
+}
+
+let notesSearchTimer = null;
 root.addEventListener("input", (event) => {
   const id = event.target.id;
   if (id === "search") {
     set({ query: event.target.value, pageIndex: 0 });
-    redraw("search");
+    scheduleRedraw("search");
   } else if (id === "ticket-search") {
     set({ ticketQuery: event.target.value });
-    redraw("ticket-search");
+    scheduleRedraw("ticket-search");
   } else if (id === "team-search") {
     set({ teamSearch: event.target.value });
-    redraw("team-search");
+    scheduleRedraw("team-search");
   } else if (id === "kb-search") {
     set({ kbQuery: event.target.value });
-    redraw("kb-search");
+    scheduleRedraw("kb-search");
   } else if (id === "audit-search") {
     set({ auditQuery: event.target.value });
-    redraw("audit-search");
+    scheduleRedraw("audit-search");
   } else if (id === "hr-lead-search") {
     set({ leadSearch: event.target.value });
-    redraw("hr-lead-search");
+    scheduleRedraw("hr-lead-search");
   } else if (event.target.closest("#hr-bulk-quota-form")) {
     updateBulkQuotaReadout(event.target.closest("#hr-bulk-quota-form"));
   } else if (id === "drawer-notes-search" || id === "profile-notes-search") {
     set({ notesQuery: event.target.value });
-    render();
-    const el = document.getElementById(id);
-    if (el) {
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    }
+    clearTimeout(notesSearchTimer);
+    notesSearchTimer = setTimeout(() => {
+      notesSearchTimer = null;
+      render();
+      const el = document.getElementById(id);
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    }, 120);
   }
 });
 
@@ -2022,10 +2040,10 @@ document.addEventListener("submit", async (event) => {
   }
   try {
     if (form.id === "auth") {
-      await api(setup ? "setup" : "login", fields);
-      showSkeleton();
+      const authRes = await api(setup ? "setup" : "login", setup ? fields : { ...fields, includeState: true });
+      if (!authRes?.state) showSkeleton();
       try {
-        await refresh();
+        await refresh(null, authRes?.state ? authRes : null);
       } catch (error) {
         signInScreen(false);
         toast(error.message, "error");
@@ -2056,4 +2074,15 @@ document.addEventListener("submit", async (event) => {
 });
 
 dialog.addEventListener("close", clearSubmit);
+if (
+  typeof navigator !== "undefined" &&
+  "serviceWorker" in navigator &&
+  (location.protocol === "https:" ||
+    location.hostname === "127.0.0.1" ||
+    location.hostname === "localhost")
+) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}
 start();

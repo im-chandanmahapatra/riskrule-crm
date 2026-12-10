@@ -69,7 +69,7 @@ export async function nextTicketNumber(q) {
 
 export async function nextCustomerCode(q) {
   const rows = await q(
-    "SELECT customer_code FROM leads WHERE customer_code IS NOT NULL",
+    "SELECT customer_code FROM leads WHERE customer_code LIKE 'RR-C-%' ORDER BY LENGTH(customer_code) DESC, customer_code DESC LIMIT 20",
   );
   let max = 1000;
   for (const r of rows) {
@@ -299,19 +299,22 @@ export async function ticketsState(q, me, users, tasks) {
   const visibleTickets = rawTickets.filter((t) => ticketVisible(me, t, users));
   const ticketIds = new Set(visibleTickets.map((t) => t.id));
 
-  const allTicketMessages = visibleTickets.length
-    ? (await q("SELECT * FROM ticket_messages ORDER BY created_at ASC")).filter(
-        (m) => ticketIds.has(m.ticketId),
-      )
-    : [];
-
-  const ticketAttachments = visibleTickets.length
-    ? (
-        await q(
-          "SELECT * FROM attachments WHERE owner_kind='ticket' ORDER BY created_at DESC",
-        )
-      ).filter((a) => ticketIds.has(a.ownerId))
-    : [];
+  let allTicketMessages = [];
+  let ticketAttachments = [];
+  if (visibleTickets.length) {
+    const scopedList = me.role !== "Owner" && visibleTickets.length <= 200 ? visibleTickets.map((t) => t.id) : null;
+    const ph = scopedList ? scopedList.map(() => "?").join(",") : "";
+    const [rawMessages, rawAttachments] = await Promise.all([
+      scopedList
+        ? q(`SELECT * FROM ticket_messages WHERE ticket_id IN (${ph}) ORDER BY created_at ASC`, ...scopedList)
+        : q("SELECT * FROM ticket_messages ORDER BY created_at ASC"),
+      scopedList
+        ? q(`SELECT * FROM attachments WHERE owner_kind='ticket' AND owner_id IN (${ph}) ORDER BY created_at DESC`, ...scopedList)
+        : q("SELECT * FROM attachments WHERE owner_kind='ticket' ORDER BY created_at DESC"),
+    ]);
+    allTicketMessages = scopedList ? rawMessages : rawMessages.filter((m) => ticketIds.has(m.ticketId));
+    ticketAttachments = scopedList ? rawAttachments : rawAttachments.filter((a) => ticketIds.has(a.ownerId));
+  }
 
   const msgCountByTicket = new Map();
   for (const m of allTicketMessages) {

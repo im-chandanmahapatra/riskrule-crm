@@ -25,7 +25,7 @@ export async function openReadOnlyCorePool(env = process.env) {
   }
   const { Pool } = await import("pg");
   const sslDisabled = /sslmode=disable/i.test(url);
-  return new Pool({
+  const pool = new Pool({
     connectionString: url,
     max: 3,
     idleTimeoutMillis: 10000,
@@ -33,6 +33,8 @@ export async function openReadOnlyCorePool(env = process.env) {
     statement_timeout: 15000,
     ...(sslDisabled ? {} : { ssl: { rejectUnauthorized: env.CRM_PG_REJECT_UNAUTHORIZED !== "0" } }),
   });
+  pool.on("error", () => {});
+  return pool;
 }
 
 function isProductUser(user) {

@@ -70,10 +70,12 @@ function visible(u, l, staff) {
     staff.some((s) => s.id === l.assigneeId && s.team === u.team)
   );
 }
-async function ctx(q, id) {
-  const users = (
-    await q("SELECT id,name,email,role,team,grants,active,availability,notification_prefs,shift_name,phone,designation,join_date,employment_type,manager_id,birthday,totp_enabled FROM staff")
-  ).map(publicUser);
+async function ctx(q, id, cache = null) {
+  const loader = async () =>
+    (
+      await q("SELECT id,name,email,role,team,grants,active,availability,notification_prefs,shift_name,phone,designation,join_date,employment_type,manager_id,birthday,totp_enabled FROM staff")
+    ).map(publicUser);
+  const users = cache ? await cache.getReference("staff:all", loader) : await loader();
   const me = users.find((u) => u.id === id && u.active);
   if (!me) fail("Please sign in.", 401);
   return { users, me };
@@ -110,8 +112,21 @@ const MAX_MATCHES = 5;
 async function contactMatches(q, me, users, phone, mail) {
   const key = phoneKey(phone);
   if (!key && !mail) return [];
+  const clauses = [];
+  const params = [];
+  if (mail) {
+    clauses.push("LOWER(email)=?");
+    params.push(mail.toLowerCase());
+  }
+  if (key) {
+    clauses.push("REPLACE(REPLACE(REPLACE(REPLACE(phone,' ',''),'-',''),'(',''),')','') LIKE ?");
+    params.push("%" + key.slice(-6));
+  }
   const rows = await q(
-    "SELECT id,name,phone,email,stage,private,assignee_id,created_at FROM leads ORDER BY created_at DESC",
+    "SELECT id,name,phone,email,stage,private,assignee_id,created_at FROM leads WHERE " +
+      clauses.join(" OR ") +
+      " ORDER BY created_at DESC LIMIT 50",
+    ...params,
   );
   return rows
     .filter(
@@ -192,8 +207,8 @@ export async function bootstrap(q, x) {
   return id;
 }
 const MAX_DUE_NOTIFICATIONS = 25;
-export async function state(q, id, currentTokenDigest = "") {
-  const { me, users } = await ctx(q, id);
+export async function state(q, id, currentTokenDigest = "", { cache = null } = {}) {
+  const { me, users } = await ctx(q, id, cache);
   const filters = ["assignee_id=?"],
     args = [me.id];
   if (canAssign(me)) filters.push("(assignee_id IS NULL AND private=0)");
@@ -203,24 +218,47 @@ export async function state(q, id, currentTokenDigest = "") {
   }
   const scope = me.role === "Owner" ? "" : " WHERE " + filters.join(" OR ");
   const params = me.role === "Owner" ? [] : args;
-  const leads = (
-    await q(
-      "SELECT * FROM leads" + scope + " ORDER BY created_at DESC",
-      ...params,
-    )
-  ).map((l) => ({ ...l, private: Boolean(l.private) }));
   const linked = scope
     ? " WHERE lead_id IN (SELECT id FROM leads" + scope + ")"
     : "";
-  const activities = await q(
-    "SELECT * FROM activities" + linked + " ORDER BY at DESC LIMIT 1000",
-    ...params,
-  );
-  const sessionRows = await q(
-    "SELECT token,expires,created_at,last_seen_at,user_agent,ip_address FROM sessions WHERE user_id=? AND expires>? ORDER BY created_at DESC",
-    me.id,
-    now(),
-  );
+  const [
+    rawLeads,
+    activities,
+    sessionRows,
+    assignments,
+    reservations,
+    plots,
+    sales,
+    rawAudit,
+    hrCountsRow,
+  ] = await Promise.all([
+    q("SELECT * FROM leads" + scope + " ORDER BY created_at DESC", ...params),
+    q("SELECT * FROM activities" + linked + " ORDER BY at DESC LIMIT 1000", ...params),
+    q(
+      "SELECT token,expires,created_at,last_seen_at,user_agent,ip_address FROM sessions WHERE user_id=? AND expires>? ORDER BY created_at DESC",
+      me.id,
+      now(),
+    ),
+    q("SELECT * FROM assignments" + linked + " ORDER BY at DESC", ...params),
+    q("SELECT * FROM reservations" + linked + " ORDER BY created_at DESC", ...params),
+    cache
+      ? cache.getReference("plots:all", () => q("SELECT * FROM plots ORDER BY code"))
+      : q("SELECT * FROM plots ORDER BY code"),
+    q("SELECT * FROM sales" + linked + " ORDER BY sold_on DESC", ...params),
+    me.role === "Owner"
+      ? q("SELECT * FROM audit ORDER BY at DESC LIMIT 500")
+      : Promise.resolve([]),
+    me.role === "HR"
+      ? q(
+          `SELECT count(DISTINCT leads.id) AS leads,
+   count(CASE WHEN activities.type='Follow-up' THEN 1 END) AS follow_ups,
+   count(CASE WHEN activities.type='Product demo' THEN 1 END) AS visits
+   FROM leads JOIN staff ON staff.id=leads.assignee_id LEFT JOIN activities ON activities.lead_id=leads.id WHERE staff.team=?`,
+          me.team,
+        )
+      : Promise.resolve([]),
+  ]);
+  const leads = rawLeads.map((l) => ({ ...l, private: Boolean(l.private) }));
   const activeSessions = sessionRows.map((s) => ({
     id: s.token.slice(0, 12),
     expires: s.expires,
@@ -230,38 +268,14 @@ export async function state(q, id, currentTokenDigest = "") {
     ipAddress: s.ipAddress || "",
     current: Boolean(currentTokenDigest && s.token === currentTokenDigest),
   }));
-  const assignments = await q(
-    "SELECT * FROM assignments" + linked + " ORDER BY at DESC",
-    ...params,
-  );
-  const reservations = await q(
-    "SELECT * FROM reservations" + linked + " ORDER BY created_at DESC",
-    ...params,
-  );
-  const plots = await q("SELECT * FROM plots ORDER BY code");
-  const sales = await q(
-    "SELECT * FROM sales" + linked + " ORDER BY sold_on DESC",
-    ...params,
-  );
-  const audit =
-    me.role === "Owner"
-      ? (await q("SELECT * FROM audit ORDER BY at DESC LIMIT 500")).map(
-          (a) => ({ ...a, from: a.previous, to: a.recipient }),
-        )
-      : [];
+  const audit = rawAudit.map((a) => ({ ...a, from: a.previous, to: a.recipient }));
   let hrTotals = null;
-  if (me.role === "HR") {
-    const [counts] = await q(
-      `SELECT count(DISTINCT leads.id) AS leads,
-   count(CASE WHEN activities.type='Follow-up' THEN 1 END) AS follow_ups,
-   count(CASE WHEN activities.type='Product demo' THEN 1 END) AS visits
-   FROM leads JOIN staff ON staff.id=leads.assignee_id LEFT JOIN activities ON activities.lead_id=leads.id WHERE staff.team=?`,
-      me.team,
-    );
+  if (me.role === "HR" && hrCountsRow[0]) {
     hrTotals = Object.fromEntries(
-      Object.entries(counts).map(([key, value]) => [key, Number(value)]),
+      Object.entries(hrCountsRow[0]).map(([key, value]) => [key, Number(value)]),
     );
   }
+  const plotById = new Map(plots.map((p) => [p.id, p]));
   const todayKey = today();
   const dueLeads = leads.filter(
     (l) => l.due && l.due <= todayKey && !["Won", "Lost"].includes(l.stage),
@@ -311,7 +325,7 @@ export async function state(q, id, currentTokenDigest = "") {
               ? "Deal awaiting approval"
               : "Deal hold review due") +
             " · " +
-            plots.find((p) => p.id === r.plotId)?.code,
+            plotById.get(r.plotId)?.code,
           kind: "page",
           page: "Subscriptions",
         });
@@ -331,27 +345,30 @@ export async function state(q, id, currentTokenDigest = "") {
             active,
           }));
   const operations = await operationsState(q, me);
-  const support = await supportState(q, me, users, leads, plots, operations.tasks);
-  const hr = await hrState(
-    q,
-    me,
-    users,
-    support.tickets,
-    operations.tasks,
-    support.employeeRequests,
-    support.attendanceLogs,
-  );
-  const ownerData = await ownerState(
-    q,
-    me,
-    users,
-    leads,
-    sales,
-    support.tickets,
-    operations.tasks,
-    support.employeeRequests,
-    support.attendanceLogs,
-  );
+  const support = await supportState(q, me, users, leads, plots, operations.tasks, { cache });
+  const [hr, ownerData] = await Promise.all([
+    hrState(
+      q,
+      me,
+      users,
+      support.tickets,
+      operations.tasks,
+      support.employeeRequests,
+      support.attendanceLogs,
+    ),
+    ownerState(
+      q,
+      me,
+      users,
+      leads,
+      sales,
+      support.tickets,
+      operations.tasks,
+      support.employeeRequests,
+      support.attendanceLogs,
+      { cache },
+    ),
+  ]);
   for (const task of operations.tasks) {
     if (task.status !== "Done" && task.due <= todayKey)
       notifications.push({

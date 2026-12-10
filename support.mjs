@@ -77,12 +77,12 @@ function parsePrefs(raw) {
   }
 }
 
-export async function supportState(q, me, users, leads, plots, tasks) {
+export async function supportState(q, me, users, leads, plots, tasks, { cache = null } = {}) {
   const [ticketPart, msgPart, aiPart, readRows, requestRows, attendanceRows] =
     await Promise.all([
       ticketsState(q, me, users, tasks),
-      messagingState(q, me, users),
-      assistantState(q, me),
+      messagingState(q, me, users, { cache }),
+      assistantState(q, me, { cache }),
       q(
         "SELECT notification_key FROM notification_reads WHERE user_id=?",
         me.id,

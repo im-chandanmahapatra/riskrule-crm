@@ -121,3 +121,77 @@ test("with several server instances, polls see changes made through another inst
   assert.equal(after.status, 200);
   assert.equal((await after.json()).leads.length, 1);
 });
+
+test("LRU caches isolate users, invalidate on mutations/logout, and SQL pagination enforces RBAC", async (t) => {
+  const app = await makeServer({ location: ":memory:" });
+  await new Promise((done) => app.server.listen(0, "127.0.0.1", done));
+  t.after(async () => {
+    await new Promise((done) => app.server.close(done));
+    await app.close();
+  });
+  const url = "http://127.0.0.1:" + app.server.address().port;
+  const post = (path, data, cookie = "") =>
+    fetch(url + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, origin: url },
+      body: JSON.stringify(data),
+    });
+
+  const setup = await post("/api/setup", { name: "Owner", email: "o@example.test", password: "correct-horse-battery" });
+  const ownerCookie = setup.headers.get("set-cookie").split(";")[0];
+  await post(
+    "/api/action",
+    { action: "staff", name: "Worker", email: "w@example.test", role: "Employee", team: "Sales", password: "worker-password-123" },
+    ownerCookie,
+  );
+  const empLogin = await post("/api/login", { email: "w@example.test", password: "worker-password-123" });
+  const empCookie = empLogin.headers.get("set-cookie").split(";")[0];
+
+  // Seed a private owner lead and check isolation + cache invalidation
+  await post("/api/action", { action: "createLead", name: "Private VIP", phone: "9876543210", private: true }, ownerCookie);
+  const boot1 = await (await fetch(url + "/api/bootstrap", { headers: { cookie: ownerCookie } })).json();
+  const boot2 = await (await fetch(url + "/api/bootstrap", { headers: { cookie: ownerCookie } })).json();
+  assert.equal(boot1.counts.activeLeads, 1);
+  assert.equal(boot2.counts.activeLeads, 1);
+
+  const empBoot = await (await fetch(url + "/api/bootstrap", { headers: { cookie: empCookie } })).json();
+  assert.equal(empBoot.me.role, "Employee");
+  assert.equal(empBoot.counts.activeLeads, 0, "Employee bootstrap must never inherit Owner cache");
+
+  // SQL-paginated /api/leads & /api/tickets enforce RBAC
+  const ownerLeads = await (await fetch(url + "/api/leads?page=1&limit=10", { headers: { cookie: ownerCookie } })).json();
+  assert.equal(ownerLeads.total, 1);
+  const empLeads = await (await fetch(url + "/api/leads?page=1&limit=10", { headers: { cookie: empCookie } })).json();
+  assert.equal(empLeads.total, 0);
+
+  // Mutation invalidates dashboard/bootstrap cache immediately
+  await post("/api/action", { action: "createLead", name: "Second Lead", phone: "9876543211" }, ownerCookie);
+  const boot3 = await (await fetch(url + "/api/bootstrap", { headers: { cookie: ownerCookie } })).json();
+  assert.equal(boot3.counts.activeLeads, 2);
+
+  // Logout immediately evicts session cache; re-login with includeState returns snapshot in one round-trip
+  await post("/api/logout", {}, empCookie);
+  const afterLogout = await fetch(url + "/api/bootstrap", { headers: { cookie: empCookie } });
+  assert.equal(afterLogout.status, 401);
+
+  const reLogin = await post("/api/login", { email: "w@example.test", password: "worker-password-123", includeState: true });
+  assert.equal(reLogin.status, 200);
+  const empCookie2 = reLogin.headers.get("set-cookie").split(";")[0];
+  const reLoginBody = await reLogin.json();
+  assert.equal(reLoginBody.ok, true);
+  assert.ok(reLoginBody.etag);
+  assert.equal(reLoginBody.state.me.role, "Employee");
+  const conditionalAfterLogin = await fetch(url + "/api/state", {
+    headers: { cookie: empCookie2, "if-none-match": reLoginBody.etag },
+  });
+  assert.equal(conditionalAfterLogin.status, 304);
+
+  // Brotli compression & PWA assets
+  const sw = await fetch(url + "/sw.js");
+  assert.equal(sw.status, 200);
+  assert.match(sw.headers.get("content-type") || "", /javascript/);
+  const manifest = await fetch(url + "/manifest.webmanifest");
+  assert.equal(manifest.status, 200);
+  const cssBr = await fetch(url + "/styles.css", { headers: { "accept-encoding": "br, gzip" } });
+  assert.equal(cssBr.headers.get("content-encoding"), "br");
+});
